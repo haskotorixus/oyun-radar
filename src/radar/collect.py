@@ -7,11 +7,13 @@ Collectors are added step by step. Available now:
   --source igdb             link Kick categories to Twitch games, find Steam app ids (IGDB)
   --source steam            measure current Steam players of every game with a Steam app id
   --source reviews          store new Steam reviews (all languages and Turkish) of every game
+  --source steamspy         store SteamSpy owners range, price and tags of every game
   --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
   --max-apps N              Steam reviews: only the first N apps, for a quick test
 """
 
 import argparse
+import json
 import logging
 import sqlite3
 import sys
@@ -19,9 +21,9 @@ from typing import Any
 
 from radar import db
 from radar.config import load_config, project_path
-from radar.sources import igdb, kick, steam, twitch
+from radar.sources import igdb, kick, steam, steamspy, twitch
 
-SOURCES = ("twitch", "kick", "igdb", "steam", "reviews")
+SOURCES = ("twitch", "kick", "igdb", "steam", "reviews", "steamspy")
 
 # How many rows the verification table shows per language.
 TOP_N = 10
@@ -310,6 +312,32 @@ def run_reviews(max_apps: int | None) -> None:
         conn.close()
 
 
+def run_steamspy() -> None:
+    config = load_config()
+    conn = open_database(config)
+    try:
+        result = steamspy.collect(conn, config)
+        print(
+            f"\nSteamSpy {result.collected_on}: {result.apps} apps asked, "
+            f"{result.rows_written} rows written, {result.requests_sent} requests"
+        )
+        if result.missing:
+            print(f"  no data from SteamSpy for {len(result.missing)} app ids: "
+                  f"{', '.join(map(str, result.missing))}")
+
+        rows = db.steamspy_rows(conn, result.collected_on)  # read back from the database
+        rows.sort(key=lambda r: (-steamspy.owners_lower_bound(r.owners_range), r.steam_appid))
+        print(f"\nTop {TOP_N} games by estimated owners (SteamSpy)")
+        print(f"{'Game':<34} {'Owners':>28} {'Price':>8}  Top tags")
+        for row in rows[:TOP_N]:
+            name = row.name or f"app {row.steam_appid}"
+            price = "-" if row.price is None else ("free" if row.price == 0 else f"${row.price / 100:.2f}")
+            tags = ", ".join(list(json.loads(row.tags))[:3])
+            print(f"{name[:34]:<34} {row.owners_range:>28} {price:>8}  {tags}")
+    finally:
+        conn.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     # A game name the console cannot show becomes "?" instead of crashing the program.
     if hasattr(sys.stdout, "reconfigure"):
@@ -332,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
         run_steam()
     elif args.source == "reviews":
         run_reviews(args.max_apps)
+    elif args.source == "steamspy":
+        run_steamspy()
     return 0
 
 

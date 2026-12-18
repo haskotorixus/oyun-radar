@@ -32,6 +32,24 @@ def make_client(config: dict[str, Any]) -> httpx.Client:
     )
 
 
+class Pacer:
+    """Keeps requests at least `interval` seconds apart (no pause before the first one).
+
+    It sleeps the full interval before every request but the first, so the gap is never
+    shorter than `interval`, whatever the response time.
+    """
+
+    def __init__(self, interval: float, sleep: Callable[[float], None] = time.sleep) -> None:
+        self._interval = interval
+        self._sleep = sleep
+        self._first = True
+
+    def wait(self) -> None:
+        if not self._first:
+            self._sleep(self._interval)
+        self._first = False
+
+
 def request_with_retry(
     client: httpx.Client,
     method: str,

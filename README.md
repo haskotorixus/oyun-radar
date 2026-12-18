@@ -5,8 +5,9 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 6 of 9: the Twitch, Kick, Steam player and Steam
-> review collectors work, and games are linked across the platforms. SteamSpy follows.
+> **Status:** Phase 1 (collector + SQLite), step 7 of 9: every collector works (Twitch, Kick,
+> Steam players, Steam reviews, SteamSpy) and games are linked across the platforms. Running
+> them all with one command, and scheduling, follow.
 
 ## Only official APIs are used
 
@@ -170,6 +171,21 @@ buyer, 100 per request; the older `appreviews` endpoint is deprecated). No key i
   apps takes roughly 10–12 minutes. Any error (after retries) stops the run and nothing is
   written.
 - Review texts are stored only in the local database and never committed.
+
+### SteamSpy
+
+```powershell
+uv run python -m radar.collect --source steamspy
+```
+
+Stores SteamSpy's estimates for the same Steam apps (`api.php?request=appdetails`, no key): the
+owners range (e.g. "1,000,000 .. 2,000,000"), the current US price in cents and the user tags
+with their votes (JSON, most votes first). It prints the top 10 games by estimated owners.
+
+- SteamSpy allows one request per second and refreshes its data once a day; the run is meant
+  to be weekly. With about 270 apps it takes several minutes.
+- Rows are keyed by UTC date: a second run on the same day replaces that day's rows.
+- Apps SteamSpy does not know, and apps whose data the developer hid, are skipped and logged.
 
 ## Tests
 

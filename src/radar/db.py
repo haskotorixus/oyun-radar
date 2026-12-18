@@ -572,3 +572,57 @@ def insert_reviews(conn: sqlite3.Connection, rows: list[ReviewRow]) -> int:
 
 def review_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+
+
+# --- SteamSpy ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SteamSpyRow:
+    collected_on: str  # UTC date, YYYY-MM-DD
+    steam_appid: int
+    owners_range: str  # e.g. "1,000,000 .. 2,000,000"
+    price: int | None  # current US price in cents
+    tags: str  # JSON object: tag -> votes, most votes first; "{}" if none
+
+
+def upsert_steamspy(conn: sqlite3.Connection, rows: list[SteamSpyRow]) -> int:
+    """Store one row per app and day; a second run on the same day replaces that day's row.
+    Returns the number of rows written."""
+    conn.executemany(
+        """
+        INSERT INTO steamspy (collected_on, steam_appid, owners_range, price, tags)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (collected_on, steam_appid) DO UPDATE SET
+            owners_range = excluded.owners_range,
+            price        = excluded.price,
+            tags         = excluded.tags
+        """,
+        [(r.collected_on, r.steam_appid, r.owners_range, r.price, r.tags) for r in rows],
+    )
+    return len(rows)
+
+
+@dataclass(frozen=True)
+class SteamSpyReadRow:
+    steam_appid: int
+    name: str | None  # game name from `games`; None for an extra app from config.toml
+    owners_range: str
+    price: int | None
+    tags: str
+
+
+def steamspy_rows(conn: sqlite3.Connection, collected_on: str) -> list[SteamSpyReadRow]:
+    """All SteamSpy rows of one day, with game names, in app id order."""
+    rows = conn.execute(
+        """
+        SELECT s.steam_appid,
+               (SELECT MIN(g.name) FROM games AS g WHERE g.steam_appid = s.steam_appid),
+               s.owners_range, s.price, s.tags
+        FROM steamspy AS s
+        WHERE s.collected_on = ?
+        ORDER BY s.steam_appid
+        """,
+        (collected_on,),
+    ).fetchall()
+    return [SteamSpyReadRow(*row) for row in rows]

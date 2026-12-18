@@ -46,7 +46,7 @@ from typing import Any
 import httpx
 
 from radar import db
-from radar.http import make_client, request_with_retry
+from radar.http import Pacer, make_client, request_with_retry
 
 log = logging.getLogger(__name__)
 
@@ -57,20 +57,6 @@ REVIEWS_URL = "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1
 FILTER_RECENT = 1  # k_EUserReviewsAppReviewsFilter_Recent: newest first
 PURCHASE_TYPE_ALL = 1  # k_EUserReviewsPurchaseType_All
 REVIEWS_PER_PAGE = 100  # the maximum
-
-
-class Pacer:
-    """Keeps requests at least `interval` seconds apart (no pause before the first one)."""
-
-    def __init__(self, interval: float, sleep: Callable[[float], None]) -> None:
-        self._interval = interval
-        self._sleep = sleep
-        self._first = True
-
-    def wait(self) -> None:
-        if not self._first:
-            self._sleep(self._interval)
-        self._first = False
 
 
 def appids_to_measure(conn: sqlite3.Connection, config: dict[str, Any]) -> list[int]:
