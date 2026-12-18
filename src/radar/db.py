@@ -523,3 +523,52 @@ def steam_snapshot_ranking(
         (collected_at, limit),
     ).fetchall()
     return [SteamRankingRow(rank, *row) for rank, row in enumerate(rows, start=1)]
+
+
+def steam_app_names(conn: sqlite3.Connection) -> dict[int, str]:
+    """Game name per Steam app id (the first name alphabetically if several rows share it)."""
+    rows = conn.execute(
+        "SELECT steam_appid, MIN(name) FROM games WHERE steam_appid IS NOT NULL GROUP BY steam_appid"
+    ).fetchall()
+    return dict(rows)
+
+
+# --- Steam reviews -------------------------------------------------------------------------
+
+
+def review_ids_of_app(conn: sqlite3.Connection, steam_appid: int) -> set[str]:
+    """recommendationid of every review stored for one Steam app."""
+    rows = conn.execute(
+        "SELECT recommendationid FROM reviews WHERE steam_appid = ?", (steam_appid,)
+    ).fetchall()
+    return {rid for (rid,) in rows}
+
+
+@dataclass(frozen=True)
+class ReviewRow:
+    recommendationid: str
+    steam_appid: int
+    created_at: str
+    language: str  # the review's own language, e.g. "turkish"
+    voted_up: bool
+    playtime_hours: float | None  # play time when the review was written
+    text: str
+
+
+def insert_reviews(conn: sqlite3.Connection, rows: list[ReviewRow]) -> int:
+    """Store reviews; ones already stored are skipped. Returns the number of new rows."""
+    before = conn.total_changes
+    conn.executemany(
+        "INSERT OR IGNORE INTO reviews (recommendationid, steam_appid, created_at, language, "
+        "voted_up, playtime_hours, text) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (r.recommendationid, r.steam_appid, r.created_at, r.language, int(r.voted_up),
+             r.playtime_hours, r.text)
+            for r in rows
+        ],
+    )
+    return conn.total_changes - before
+
+
+def review_count(conn: sqlite3.Connection) -> int:
+    return conn.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]

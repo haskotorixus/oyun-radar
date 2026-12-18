@@ -45,8 +45,10 @@ request_interval_seconds = 1.0
 players_request_interval_seconds = 0.2
 # Upper limit of new reviews stored per game per day, for each review language.
 reviews_per_game_per_day = 100
-# "all" = every language.
+# Steam API language codes; "all" = every language.
 review_languages = ["all", "turkish"]
+# Reviews: anonymous calls share a rate limit Steam does not publish; stay well below it.
+reviews_request_interval_seconds = 1.0
 
 [steamspy]
 request_interval_seconds = 1.0

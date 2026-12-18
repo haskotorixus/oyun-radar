@@ -5,8 +5,8 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 5 of 9: the Twitch, Kick and Steam player
-> collectors work, and games are linked across the three. Steam reviews and SteamSpy follow.
+> **Status:** Phase 1 (collector + SQLite), step 6 of 9: the Twitch, Kick, Steam player and Steam
+> review collectors work, and games are linked across the platforms. SteamSpy follows.
 
 ## Only official APIs are used
 
@@ -21,7 +21,7 @@ endpoints.
 | Kick (public API v2) | Every Turkish live stream, grouped by category: viewers and channels | Every 4 hours |
 | IGDB | Mapping from Twitch games to Steam app IDs (Kick categories are linked to Twitch games by name) | With Twitch |
 | Steam Web API | Current player counts | Every 4 hours |
-| Steam store reviews | New reviews (all languages and Turkish) | Daily |
+| Steam reviews (Web API) | New reviews (all languages and Turkish) | Daily |
 | SteamSpy | Estimated owners, price, tags | Weekly |
 
 Intervals and limits can be changed in `config.toml`.
@@ -148,6 +148,28 @@ requests a run takes under two minutes.
   and logged.
 - Other errors (after retries) stop the run and nothing is written, so a snapshot is never
   half full.
+
+### Steam reviews
+
+```powershell
+uv run python -m radar.collect --source reviews
+uv run python -m radar.collect --source reviews --max-apps 15   # quick test
+```
+
+Stores new reviews of the same Steam apps, once per language in `review_languages`
+(`all` and `turkish`), from `IUserReviewsService/GetAppReviews` (newest first, reviews of every
+buyer, 100 per request; the older `appreviews` endpoint is deprecated). No key is needed.
+
+- A pass stops at the first review stored by an earlier run, or after
+  `reviews_per_game_per_day` new reviews (100). So the first run takes the newest 100 per game
+  and language, and later runs only what was written since.
+- "Earlier run" matters: the Turkish pass does not stop at a Turkish review that the `all` pass
+  found a moment before. A review found by both passes is stored once (`recommendationid` is
+  the primary key), so running twice in a row stores nothing new.
+- Requests are kept `reviews_request_interval_seconds` (1 s) apart. A full run with about 270
+  apps takes roughly 10–12 minutes. Any error (after retries) stops the run and nothing is
+  written.
+- Review texts are stored only in the local database and never committed.
 
 ## Tests
 

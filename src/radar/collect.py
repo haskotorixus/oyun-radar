@@ -6,7 +6,9 @@ Collectors are added step by step. Available now:
   --source kick             measure Kick: every Turkish stream, grouped by category
   --source igdb             link Kick categories to Twitch games, find Steam app ids (IGDB)
   --source steam            measure current Steam players of every game with a Steam app id
+  --source reviews          store new Steam reviews (all languages and Turkish) of every game
   --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
+  --max-apps N              Steam reviews: only the first N apps, for a quick test
 """
 
 import argparse
@@ -19,7 +21,7 @@ from radar import db
 from radar.config import load_config, project_path
 from radar.sources import igdb, kick, steam, twitch
 
-SOURCES = ("twitch", "kick", "igdb", "steam")
+SOURCES = ("twitch", "kick", "igdb", "steam", "reviews")
 
 # How many rows the verification table shows per language.
 TOP_N = 10
@@ -46,6 +48,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="N",
         help="Twitch, all-languages measurement: pages of 100 streams to read per game "
         "(overrides max_stream_pages_per_game in config.toml for this run)",
+    )
+    parser.add_argument(
+        "--max-apps",
+        type=positive_int,
+        metavar="N",
+        help="Steam reviews: read only the first N Steam apps (for a quick test)",
     )
     return parser.parse_args(argv)
 
@@ -262,6 +270,46 @@ def run_steam() -> None:
         conn.close()
 
 
+def run_reviews(max_apps: int | None) -> None:
+    config = load_config()
+    conn = open_database(config)
+    try:
+        result = steam.collect_reviews(conn, config, max_apps=max_apps)
+        print(
+            f"\nSteam reviews: {result.apps} apps, {len(result.passes)} passes, "
+            f"{result.requests_sent} requests"
+        )
+        for language in config["steam"]["review_languages"]:
+            passes = [p for p in result.passes if p.language == language]
+            found = sum(len(p.reviews) for p in passes)
+            capped = sum(p.capped for p in passes)
+            print(f"  language={language}: {found:,} new reviews found"
+                  + (f", daily limit reached for {capped} apps" if capped else ""))
+        print(f"  new rows written: {result.rows_written:,} "
+              f"(a review found in both passes is stored once)")
+        print(f"  reviews stored in total: {result.total_stored:,}")
+
+        names = db.steam_app_names(conn)
+        for language in config["steam"]["review_languages"]:
+            passes = sorted(
+                (p for p in result.passes if p.language == language and p.reviews),
+                key=lambda p: (-len(p.reviews), p.steam_appid),
+            )[:TOP_N]
+            if not passes:
+                continue
+            print(f"\nMost new reviews (language={language})")
+            print(f"{'Game':<40} {'New':>6} {'Positive':>9}")
+            for p in passes:
+                positive = sum(r.voted_up for r in p.reviews) / len(p.reviews)
+                name = names.get(p.steam_appid, f"app {p.steam_appid}")
+                mark = "+" if p.capped else " "
+                print(f"{name[:40]:<40} {len(p.reviews):>5}{mark} {positive:>8.0%}")
+        if any(p.capped for p in result.passes):
+            print("\n+ = daily limit reached: more new reviews exist.")
+    finally:
+        conn.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     # A game name the console cannot show becomes "?" instead of crashing the program.
     if hasattr(sys.stdout, "reconfigure"):
@@ -282,6 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         run_igdb()
     elif args.source == "steam":
         run_steam()
+    elif args.source == "reviews":
+        run_reviews(args.max_apps)
     return 0
 
 
