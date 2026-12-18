@@ -1,0 +1,78 @@
+# Oyun Radar settings.
+# Paths are relative to the project folder. All times are stored in UTC.
+
+[paths]
+db = "data/radar.db"
+logs = "logs"
+
+[schedule]
+# Twitch, Kick and Steam current players.
+live_interval_hours = 4
+# Steam reviews.
+reviews_interval_hours = 24
+# SteamSpy owners, price and tags.
+steamspy_interval_days = 7
+
+[http]
+timeout_seconds = 20
+# Retries on 429 and 5xx responses, with growing waits between attempts.
+max_retries = 3
+
+[twitch]
+# How many games from /helix/games/top to follow.
+top_games = 100
+# Pages of /helix/streams (100 streams each) to sum per game and language.
+max_stream_pages_per_game = 5
+# "all" = no language filter.
+languages = ["all", "tr"]
+
+[kick]
+language = "tr"
+# How many top Turkish categories get their own per-category request.
+featured_categories = 20
+# Kick publishes no rate limit; stay around one request per second.
+request_interval_seconds = 1.0
+
+[steam]
+# Upper limit of new reviews stored per game per day, for each review language.
+reviews_per_game_per_day = 100
+# "all" = every language.
+review_languages = ["all", "turkish"]
+
+[steamspy]
+request_interval_seconds = 1.0
+
+[non_game_categories]
+# Categories that are stored in raw data but excluded from game analysis (is_game = 0).
+# Matched by name, not by ID.
+names = [
+    "Just Chatting",
+    "IRL",
+    "Music",
+    "Art",
+    "ASMR",
+    "Talk Shows & Podcasts",
+    "Sports",
+    "Travel & Outdoors",
+    "Food & Drink",
+    "Pools, Hot Tubs, and Beaches",
+    "Pools, Hot Tubs & Bikinis",
+    "Software and Game Development",
+    "Science & Technology",
+    "Makers & Crafting",
+    "Special Events",
+    "Fitness & Health",
+    "Politics",
+    "Animals, Aquariums, and Zoos",
+    "Beauty & Body Art",
+    "Co-working & Studying",
+    "Crypto",
+    "Slots",
+    "Slots & Casino",
+    "Virtual Casino",
+]
+
+[manual_matches]
+# Kick category name -> Twitch game name, for names that do not match automatically.
+# Example:
+# "GTA V" = "Grand Theft Auto V"

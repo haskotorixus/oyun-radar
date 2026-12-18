@@ -1,0 +1,17 @@
+# Secrets
+.env
+
+# Collected data, logs and generated maps (never committed)
+data/
+logs/
+graphify-out/
+
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
