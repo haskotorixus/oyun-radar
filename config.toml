@@ -21,10 +21,15 @@ max_retries = 3
 [twitch]
 # How many games from /helix/games/top to follow.
 top_games = 100
-# Pages of /helix/streams (100 streams each) to sum per game and language.
-max_stream_pages_per_game = 5
-# "all" = no language filter.
+# "all" = no language filter: each top game is measured on its own (see the next setting).
+# Any other code ("tr"): every live stream in that language is read and grouped by game, so
+# games popular in that language are found even outside the global top list.
 languages = ["all", "tr"]
+# "all": pages of /helix/streams (100 streams each) to sum per game.
+max_stream_pages_per_game = 5
+# Single language: safety limit on pages for the whole scan (about 400 Turkish streams today,
+# i.e. 4-5 pages).
+max_pages_per_language_scan = 30
 
 [kick]
 language = "tr"

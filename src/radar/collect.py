@@ -2,8 +2,8 @@
 
 Collectors are added step by step. Available now:
   --init-db                 create the database and its tables
-  --source twitch           measure the top Twitch games (all languages and Turkish)
-  --max-pages N             Twitch: pages of 100 streams per game and language, this run only
+  --source twitch           measure Twitch: top games in all languages, every Turkish stream
+  --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
 """
 
 import argparse
@@ -41,8 +41,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--max-pages",
         type=positive_int,
         metavar="N",
-        help="Twitch: pages of 100 streams to read per game and language "
-        "(overrides config.toml for this run)",
+        help="Twitch, all-languages measurement: pages of 100 streams to read per game "
+        "(overrides max_stream_pages_per_game in config.toml for this run)",
     )
     return parser.parse_args(argv)
 
@@ -91,39 +91,48 @@ def run_twitch(max_pages: int | None) -> None:
     try:
         result = twitch.collect(conn, config, credentials, max_pages=max_pages)
         print(
-            f"\nTwitch snapshot {result.collected_at}: {result.games} games, "
+            f"\nTwitch snapshot {result.collected_at}: {result.games} categories, "
             f"{result.rows_written} rows written, {result.requests_sent} requests"
         )
         for language in config["twitch"]["languages"]:
-            print_twitch_top(conn, result.collected_at, language, result.max_pages)
+            if language == twitch.ALL_LANGUAGES:
+                print_twitch_top(conn, result.collected_at, language, result.max_pages)
+            else:
+                print_twitch_top(conn, result.collected_at, language, result.max_scan_pages)
         print(
-            f"\n+ = page limit ({result.max_pages}) reached: "
-            "the real viewer and channel counts may be higher."
+            "\n+ = page limit reached: the real viewer and channel counts may be higher."
+            "\n* = not in Twitch's global top list; found by the single-language scan."
         )
     finally:
         conn.close()
 
 
 def print_twitch_top(
-    conn: sqlite3.Connection, collected_at: str, language: str, max_pages: int
+    conn: sqlite3.Connection, collected_at: str, language: str, page_limit: int
 ) -> None:
     """Print the top games of one snapshot, read back from the database."""
-    shown = []
-    left_out = []  # non-game categories (Just Chatting etc.) ranked above the last game shown
+    shown: list[db.TwitchRankingRow] = []
+    left_out: list[db.TwitchRankingRow] = []  # non-games ranked above the last game shown
     for row in db.twitch_snapshot_ranking(conn, collected_at, language):
         if len(shown) == TOP_N:
             break
-        is_game = row[5]
-        (shown if is_game else left_out).append(row)
+        (shown if row.is_game else left_out).append(row)
 
-    label = "all languages" if language == twitch.ALL_LANGUAGES else f"language={language}"
+    if language == twitch.ALL_LANGUAGES:
+        label = "all languages, per game"
+    else:
+        label = f"language={language}, all live streams"
     print(f"\nTop {TOP_N} games on Twitch ({label})")
     print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}  Pages")
-    for rank, name, viewers, channels, pages, _ in shown:
-        mark = "+" if pages >= max_pages else " "
-        print(f"{rank:>4}  {name[:40]:<40} {viewers:>10,} {channels:>10,}{mark} {pages:>4}")
+    for row in shown:
+        limit_mark = "+" if row.pages_fetched >= page_limit else " "
+        top_mark = " " if row.in_top_list else "*"
+        print(
+            f"{row.rank:>4}  {row.name[:38] + ' ' + top_mark:<40} {row.viewers:>10,} "
+            f"{row.channels:>10,}{limit_mark} {row.pages_fetched:>4}"
+        )
     if left_out:
-        names = ", ".join(row[1] for row in left_out)
+        names = ", ".join(row.name for row in left_out)
         print(f"      Non-game categories not listed: {names}")
 
 

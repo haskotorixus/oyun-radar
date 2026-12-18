@@ -186,16 +186,33 @@ def insert_twitch_snapshots(
     return len(values)
 
 
+@dataclass(frozen=True)
+class TwitchRankingRow:
+    rank: int
+    name: str
+    viewers: int
+    channels: int
+    pages_fetched: int
+    is_game: bool
+    in_top_list: bool  # also measured in the all-languages snapshot (Twitch's top list)
+
+
 def twitch_snapshot_ranking(
     conn: sqlite3.Connection, collected_at: str, language: str
-) -> list[tuple[int, str, int, int, int, int]]:
-    """One Twitch measurement, ranked: (rank, name, viewers, channels, pages_fetched, is_game).
+) -> list[TwitchRankingRow]:
+    """One Twitch measurement in one language, ordered by rank.
 
     Categories without a rank (no live streams in that language) are left out.
     """
-    return conn.execute(
+    rows = conn.execute(
         """
-        SELECT s.rank, g.name, s.viewers, s.channels, s.pages_fetched, g.is_game
+        SELECT s.rank, g.name, s.viewers, s.channels, s.pages_fetched, g.is_game,
+               EXISTS (
+                   SELECT 1 FROM twitch_snapshots AS a
+                   WHERE a.collected_at = s.collected_at
+                     AND a.twitch_game_id = s.twitch_game_id
+                     AND a.language = 'all'
+               )
         FROM twitch_snapshots AS s
         JOIN games AS g ON g.twitch_game_id = s.twitch_game_id
         WHERE s.collected_at = ? AND s.language = ? AND s.rank IS NOT NULL
@@ -203,3 +220,7 @@ def twitch_snapshot_ranking(
         """,
         (collected_at, language),
     ).fetchall()
+    return [
+        TwitchRankingRow(rank, name, viewers, channels, pages, bool(is_game), bool(in_top))
+        for rank, name, viewers, channels, pages, is_game, in_top in rows
+    ]

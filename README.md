@@ -65,16 +65,22 @@ committed to this repository.
 uv run python -m radar.collect --source twitch
 ```
 
-This takes the 100 most watched Twitch categories (`/helix/games/top`), then for each one adds up
-the viewers and channels of its live streams (`/helix/streams`), once for all languages and once
-for Turkish only. It prints the top 10 games of both measurements, read back from the database.
+Two measurements are taken and the top 10 games of each are printed, read back from the database:
 
-- Stream lists are read in pages of 100, at most `max_stream_pages_per_game` pages per game and
-  language (`config.toml`). For big games the totals are therefore a lower bound;
-  `pages_fetched` in `twitch_snapshots` records how many pages held streams.
-- `--max-pages N` overrides that limit for one run, e.g. `--max-pages 2` for a quick test.
-- Categories such as Just Chatting are stored but marked `is_game = 0` (list in `config.toml`).
-- A full run with 2 pages takes about two minutes and stays well inside Twitch's rate limit.
+- **All languages:** the 100 most watched categories (`/helix/games/top`); for each one the
+  viewers and channels of its live streams are added up (`/helix/streams?game_id=...`). Stream
+  lists are read in pages of 100, at most `max_stream_pages_per_game` pages per game, so for big
+  games the totals are a lower bound. `--max-pages N` overrides that limit for one run, e.g.
+  `--max-pages 2` for a quick test.
+- **Turkish:** every live Turkish stream is read (`/helix/streams?language=tr`, about 400 streams
+  or 5 requests) and grouped by category. This also finds games that are popular in Turkey but
+  not in the global top list. Their names and IGDB ids come from `/helix/games`.
+  `max_pages_per_language_scan` is only a safety limit.
+
+In `twitch_snapshots`, `pages_fetched` counts pages that held streams: per game for `all`, for the
+whole scan for `tr`. Categories such as Just Chatting are stored but marked `is_game = 0` (list
+in `config.toml`). A run with `--max-pages 2` takes under two minutes and stays well inside
+Twitch's rate limit.
 
 ## Tests
 
