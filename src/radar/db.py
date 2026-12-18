@@ -315,3 +315,156 @@ def kick_snapshot_ranking(
         KickRankingRow(rank, name, viewers, channels, bool(capped), bool(is_game))
         for rank, name, viewers, channels, capped, is_game in rows
     ]
+
+
+# --- Linking games across sources ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GameRecord:
+    id: int
+    name: str
+    twitch_game_id: str | None
+    kick_category_id: int | None
+    igdb_id: int | None
+    steam_appid: int | None
+    is_game: bool
+    first_seen: str
+
+
+def all_games(conn: sqlite3.Connection) -> list[GameRecord]:
+    rows = conn.execute(
+        "SELECT id, name, twitch_game_id, kick_category_id, igdb_id, steam_appid, is_game, "
+        "first_seen FROM games ORDER BY id"
+    ).fetchall()
+    return [GameRecord(*row[:6], bool(row[6]), row[7]) for row in rows]
+
+
+def merge_kick_row_into_twitch_row(
+    conn: sqlite3.Connection, kick_row_id: int, twitch_row_id: int
+) -> None:
+    """The same game has a Kick-only row and a Twitch row: keep the Twitch row, move the Kick
+    category id onto it (with the earlier first_seen), and delete the Kick-only row.
+
+    Snapshots point to kick_category_id, not to games.id, so no measurement is lost.
+    """
+    kick_category_id, kick_first_seen = conn.execute(
+        "SELECT kick_category_id, first_seen FROM games WHERE id = ?", (kick_row_id,)
+    ).fetchone()
+    # Delete first: kick_category_id is UNIQUE, so it cannot be on two rows at once.
+    conn.execute("DELETE FROM games WHERE id = ?", (kick_row_id,))
+    conn.execute(
+        "UPDATE games SET kick_category_id = ?, first_seen = MIN(first_seen, ?) WHERE id = ?",
+        (kick_category_id, kick_first_seen, twitch_row_id),
+    )
+
+
+def link_kick_row_to_twitch_game(
+    conn: sqlite3.Connection, kick_row_id: int, twitch_game_id: str, name: str,
+    igdb_id: int | None,
+) -> None:
+    """A Kick-only row whose game Twitch knows (but we have no Twitch row for it yet):
+    give the row its Twitch id, Twitch name and IGDB id."""
+    conn.execute(
+        "UPDATE games SET twitch_game_id = ?, name = ?, igdb_id = COALESCE(?, igdb_id) "
+        "WHERE id = ?",
+        (twitch_game_id, name, igdb_id, kick_row_id),
+    )
+
+
+def refresh_is_game(conn: sqlite3.Connection, non_game_names: list[str]) -> int:
+    """Set is_game from the non-game list in config.toml (names compared without case).
+
+    Collectors set is_game only for categories they see, so a row they no longer see would
+    keep an old value after the list changes. Returns rows changed.
+    """
+    non_games = {name.casefold() for name in non_game_names}
+    changed = 0
+    for row_id, name, is_game in conn.execute("SELECT id, name, is_game FROM games").fetchall():
+        wanted = 0 if name.casefold() in non_games else 1
+        if wanted != is_game:
+            conn.execute("UPDATE games SET is_game = ? WHERE id = ?", (wanted, row_id))
+            changed += 1
+    return changed
+
+
+def set_steam_appids_by_igdb(conn: sqlite3.Connection, steam_by_igdb: dict[int, int]) -> int:
+    """Fill steam_appid for games with these IGDB ids (never overwrites). Returns rows changed."""
+    changed = 0
+    for igdb_id, steam_appid in steam_by_igdb.items():
+        changed += conn.execute(
+            "UPDATE games SET steam_appid = ? WHERE igdb_id = ? AND steam_appid IS NULL",
+            (steam_appid, igdb_id),
+        ).rowcount
+    return changed
+
+
+def set_steam_appid(conn: sqlite3.Connection, game_row_id: int, steam_appid: int) -> int:
+    """Set one game's steam_appid (used for manual overrides). Returns rows changed."""
+    return conn.execute(
+        "UPDATE games SET steam_appid = ? WHERE id = ? AND steam_appid IS NOT ?",
+        (steam_appid, game_row_id, steam_appid),
+    ).rowcount
+
+
+@dataclass(frozen=True)
+class AudienceRow:
+    name: str
+    twitch_viewers: int  # latest all-languages Twitch snapshot
+    kick_viewers: int  # latest Kick snapshot
+    igdb_id: int | None
+    steam_appid: int | None
+
+
+def games_by_audience(
+    conn: sqlite3.Connection, *, where: str, limit: int
+) -> list[AudienceRow]:
+    """Games (is_game = 1) ordered by viewers in the latest Twitch + Kick snapshots.
+
+    `where` is a fixed SQL condition on `g` (the games row) chosen by the caller, e.g.
+    "g.steam_appid IS NULL". It is never built from outside input.
+    """
+    rows = conn.execute(
+        f"""
+        WITH tw AS (
+            SELECT twitch_game_id, viewers FROM twitch_snapshots
+            WHERE language = 'all'
+              AND collected_at = (SELECT MAX(collected_at) FROM twitch_snapshots)
+        ), kk AS (
+            SELECT kick_category_id, viewers FROM kick_snapshots
+            WHERE collected_at = (SELECT MAX(collected_at) FROM kick_snapshots)
+        )
+        SELECT g.name, COALESCE(tw.viewers, 0), COALESCE(kk.viewers, 0), g.igdb_id, g.steam_appid
+        FROM games AS g
+        LEFT JOIN tw ON tw.twitch_game_id = g.twitch_game_id
+        LEFT JOIN kk ON kk.kick_category_id = g.kick_category_id
+        WHERE g.is_game = 1 AND ({where})
+        ORDER BY COALESCE(tw.viewers, 0) + COALESCE(kk.viewers, 0) DESC, g.name
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    return [AudienceRow(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class LinkSummary:
+    games: int  # rows with is_game = 1
+    with_steam: int
+    igdb_without_steam: int  # IGDB knows the game but lists no Steam release
+    without_igdb: int  # no IGDB id (mostly Kick categories Twitch does not know)
+    kick_only: int  # Kick categories not linked to a Twitch game
+
+
+def link_summary(conn: sqlite3.Connection) -> LinkSummary:
+    row = conn.execute(
+        """
+        SELECT COUNT(*),
+               SUM(steam_appid IS NOT NULL),
+               SUM(steam_appid IS NULL AND igdb_id IS NOT NULL),
+               SUM(steam_appid IS NULL AND igdb_id IS NULL),
+               SUM(kick_category_id IS NOT NULL AND twitch_game_id IS NULL)
+        FROM games WHERE is_game = 1
+        """
+    ).fetchone()
+    return LinkSummary(*(value or 0 for value in row))

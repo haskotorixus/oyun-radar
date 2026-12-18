@@ -4,6 +4,7 @@ Collectors are added step by step. Available now:
   --init-db                 create the database and its tables
   --source twitch           measure Twitch: top games in all languages, every Turkish stream
   --source kick             measure Kick: every Turkish stream, grouped by category
+  --source igdb             link Kick categories to Twitch games, find Steam app ids (IGDB)
   --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
 """
 
@@ -15,9 +16,9 @@ from typing import Any
 
 from radar import db
 from radar.config import load_config, project_path
-from radar.sources import kick, twitch
+from radar.sources import igdb, kick, twitch
 
-SOURCES = ("twitch", "kick")
+SOURCES = ("twitch", "kick", "igdb")
 
 # How many rows the verification table shows per language.
 TOP_N = 10
@@ -174,6 +175,64 @@ def print_kick_top(conn: sqlite3.Connection, collected_at: str, language: str) -
         print(f"      Non-game categories not listed: {names}")
 
 
+def run_igdb() -> None:
+    config = load_config()
+    credentials = twitch.Credentials.from_env()  # IGDB uses the Twitch app credentials
+    conn = open_database(config)
+    try:
+        result = igdb.collect(conn, config, credentials)
+        linked = sum(result.linked.values())
+        how = ", ".join(f"{name}: {count}" for name, count in result.linked.most_common())
+        if result.is_game_changed:
+            print(f"\nis_game updated from config.toml for {result.is_game_changed} rows")
+        print(f"\nKick -> Twitch: {result.kick_categories_checked} unlinked Kick categories checked")
+        print(f"  linked now:  {linked}" + (f" ({how})" if how else ""))
+        print(f"  games not matched: {len(result.unmatched)}")
+        if result.conflicts:
+            print(f"  second Kick categories of an already linked game: {len(result.conflicts)}"
+                  " (kept separate, see log)")
+        print(
+            f"IGDB -> Steam: {result.igdb_ids_checked} games checked, "
+            f"{result.steam_from_igdb} Steam app ids found, "
+            f"{result.steam_from_overrides} set from config.toml"
+            + (f"; {result.several_steam_apps} list several Steam apps (lowest id taken)"
+               if result.several_steam_apps else "")
+        )
+        print(f"Requests: {result.requests_sent}")
+
+        summary = db.link_summary(conn)
+        print(f"\nGames in the database (is_game = 1): {summary.games}")
+        print(f"  with a Steam app id:            {summary.with_steam}")
+        print(f"  known to IGDB, not on Steam:    {summary.igdb_without_steam}")
+        print(f"  no IGDB id:                     {summary.without_igdb}"
+              f" (of which {summary.kick_only} Kick categories not linked to Twitch)")
+
+        print_audience(conn, "Most watched games with a Steam app id", "g.steam_appid IS NOT NULL")
+        print_audience(
+            conn, "Most watched games without a Steam app id", "g.steam_appid IS NULL"
+        )
+        print_audience(
+            conn,
+            "Most watched Kick categories not linked to Twitch",
+            "g.kick_category_id IS NOT NULL AND g.twitch_game_id IS NULL",
+        )
+    finally:
+        conn.close()
+
+
+def print_audience(conn: sqlite3.Connection, title: str, where: str) -> None:
+    """Print games matching `where`, ordered by viewers in the latest Twitch + Kick snapshots."""
+    print(f"\n{title} (latest Twitch all-languages + Kick viewers)")
+    print(f"  {'Game':<40} {'Twitch':>8} {'Kick':>8} {'IGDB':>8} {'Steam':>8}")
+    for row in db.games_by_audience(conn, where=where, limit=TOP_N):
+        igdb_id = str(row.igdb_id) if row.igdb_id is not None else "-"
+        steam = str(row.steam_appid) if row.steam_appid is not None else "-"
+        print(
+            f"  {row.name[:40]:<40} {row.twitch_viewers:>8,} {row.kick_viewers:>8,} "
+            f"{igdb_id:>8} {steam:>8}"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     # A game name the console cannot show becomes "?" instead of crashing the program.
     if hasattr(sys.stdout, "reconfigure"):
@@ -190,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
         run_twitch(args.max_pages)
     elif args.source == "kick":
         run_kick()
+    elif args.source == "igdb":
+        run_igdb()
     return 0
 
 

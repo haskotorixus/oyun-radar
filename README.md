@@ -5,8 +5,8 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 3 of 9: the Twitch and Kick collectors work.
-> IGDB matching, Steam and SteamSpy collectors follow.
+> **Status:** Phase 1 (collector + SQLite), step 4 of 9: the Twitch and Kick collectors work, and
+> games are linked across Twitch, Kick and Steam. The Steam and SteamSpy collectors follow.
 
 ## Only official APIs are used
 
@@ -19,7 +19,7 @@ endpoints.
 |---|---|---|
 | Twitch (Helix API) | Top games, viewers and channels per game (all languages and Turkish) | Every 4 hours |
 | Kick (public API v2) | Every Turkish live stream, grouped by category: viewers and channels | Every 4 hours |
-| IGDB | Mapping from Twitch games to Steam app IDs | With Twitch |
+| IGDB | Mapping from Twitch games to Steam app IDs (Kick categories are linked to Twitch games by name) | With Twitch |
 | Steam Web API | Current player counts | Every 4 hours |
 | Steam store reviews | New reviews (all languages and Turkish) | Daily |
 | SteamSpy | Estimated owners, price, tags | Weekly |
@@ -96,8 +96,40 @@ back from the database.
 - Kick publishes no rate limit; requests are kept at least `request_interval_seconds` apart.
 - `max_pages` in `config.toml` is a safety limit. If it is ever reached, the rows are marked
   `channels_capped = 1`: the counts are then lower bounds.
-- Kick categories are stored in `games` with their `kick_category_id`. Linking them to Twitch
-  games (and so to Steam) is the next step.
+- Kick categories are stored in `games` with their `kick_category_id`; the next step links them
+  to Twitch games.
+
+### Linking games (IGDB)
+
+```powershell
+uv run python -m radar.collect --source igdb
+```
+
+Links the same game across sources, so that each row of `games` can carry a Twitch id, a Kick
+category id and a Steam app id. It changes only the `games` table, in one transaction, and a
+second run changes nothing.
+
+1. **Kick → Twitch, by name.** Names are compared without case, accents, punctuation or spaces
+   (the Turkish `ı` counts as `i`), so "Metin 2" matches "Metin2". Candidates are the Twitch games
+   already in the database; for games not there, Twitch is asked by exact title
+   (`/helix/games?name=`) and then by search (`/helix/search/categories`). A search result is
+   used only if its normalized title is equal and unique. Differences that no rule can see go
+   into `[manual_matches]` in `config.toml`; Kick games still unmatched are written to the log.
+   A matched Kick row is merged into the Twitch row; snapshots keep their platform ids.
+2. **IGDB → Steam.** For games with an IGDB id, the Steam app id is read from IGDB's external
+   games (`POST https://api.igdb.com/v4/external_games`, source Steam). IGDB uses the Twitch
+   credentials. If a game lists several Steam apps, demos, betas and tests are skipped and the
+   lowest remaining app id is taken.
+3. **Manual Steam app ids.** `[steam_appid_overrides]` in `config.toml` covers games whose IGDB
+   entry has no Steam link (or a wrong one); it wins over IGDB.
+
+The run also refreshes `is_game` from the non-game list in `config.toml`, and prints how many
+games have a Steam app id, how many are on IGDB but not on Steam (e.g. Fortnite, VALORANT), and
+the most watched games in each group.
+
+Kick sometimes has two categories for one game (e.g. "Minecraft" and "Minecraft: Java Edition").
+A game row holds one Kick category, so the second one stays a separate row; its measurements are
+still stored.
 
 ## Tests
 

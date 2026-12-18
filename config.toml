@@ -76,11 +76,47 @@ names = [
     "Slots",
     "Slots & Casino",
     "Virtual Casino",
-    # Kick catch-all for assorted games; cannot be linked to one Steam game.
+    "Always On",
+    "DJs",
+    # Kick-only names of the same kind.
+    "Crypto & Trading",
+    "Digital Art",
+    "Music Stations",
+    "Live Music",
+    "News",
+    "Game Development",
+    "KICK Bounties",
+    # Catch-alls for assorted games; cannot be linked to one Steam game.
     "Games + Demos",
+    "Retro",
+    "Retro Games",
+    "Indie Games",
+    "Board Games",
 ]
 
 [manual_matches]
 # Kick category name -> Twitch game name, for names that do not match automatically.
-# Example:
-# "GTA V" = "Grand Theft Auto V"
+# Names are compared without case, accents, punctuation or spaces ("Metin 2" = "Metin2"),
+# so only real differences need an entry here.
+"Grand Theft Auto V (GTA)" = "Grand Theft Auto V"
+"Grand Theft Auto VI (GTA)" = "Grand Theft Auto VI"
+"Counter-Strike 2" = "Counter-Strike"
+"Rise Online" = "Rise Online World"
+"Black Desert Online" = "Black Desert"
+"Farming Simulator 2025" = "Farming Simulator 25"
+"Minecraft: Java Edition" = "Minecraft"
+"Tom Clancy's Rainbow Six Siege X" = "Rainbow Six Siege"
+"Age of Empires II: Definitive Edition (AoE2)" = "Age of Empires II"
+"World War Z" = "World War Z: Aftermath"
+"Half-Life 2" = "HλLF-LIFE²"
+# Not mapped on purpose: "Resident Evil 4 Remake" and "Resident Evil 2 (2019)". Twitch has
+# several categories with those titles, so the right one cannot be told by name.
+
+[steam_appid_overrides]
+# Game name -> Steam app id. Used when the IGDB entry has no Steam link, or links the wrong
+# app; these win over IGDB.
+"Counter-Strike" = 730  # Twitch's category for Counter-Strike 2 has no IGDB id
+"Dota 2" = 570  # no IGDB id on Twitch
+"Euro Truck Simulator 2" = 227300  # no IGDB id on Twitch
+"Age of Empires II" = 813780  # Definitive Edition; no IGDB id on Twitch
+"Ready or Not" = 1144200  # IGDB's other app (840820) does not exist on Steam

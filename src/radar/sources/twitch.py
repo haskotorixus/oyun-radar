@@ -32,6 +32,8 @@ log = logging.getLogger(__name__)
 
 TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 API_BASE = "https://api.twitch.tv/helix"
+# IGDB is Twitch's game database; it takes the same Client ID and app token.
+IGDB_BASE = "https://api.igdb.com/v4"
 
 # Most items one request may return or ask for (API maximum for /games/top, /streams, /games).
 PAGE_SIZE = 100
@@ -129,31 +131,42 @@ class TwitchClient:
 
         A list value (e.g. {"id": ["1", "2"]}) is sent as a repeated parameter.
         """
+        response = self._authorized("GET", API_BASE + path, params=params)
+        self._respect_rate_limit(response)
+        return response.json()
+
+    def igdb(self, endpoint: str, query: str) -> list[dict[str, Any]]:
+        """POST an IGDB query (Apicalypse text, e.g. "fields uid; where game = 1;") and
+        return the result list. `endpoint` is e.g. "external_games"."""
+        response = self._authorized("POST", f"{IGDB_BASE}/{endpoint}", content=query.encode())
+        return response.json()
+
+    def _authorized(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Send a request with the app token; get a token first, and a new one after a 401."""
         if self._token is None:
             self._token = self._fetch_token()
-        response = self._send(path, params)
+        response = self._send(method, url, **kwargs)
         if response.status_code == 401:
             # App tokens expire and come without a refresh token: ask for a new one, once.
             log.info("Twitch token was rejected; requesting a new one")
             self._token = self._fetch_token()
-            response = self._send(path, params)
+            response = self._send(method, url, **kwargs)
         response.raise_for_status()
-        self._respect_rate_limit(response)
-        return response.json()
+        return response
 
-    def _send(self, path: str, params: dict[str, Any]) -> httpx.Response:
+    def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         self.requests_sent += 1
         return request_with_retry(
             self._http,
-            "GET",
-            API_BASE + path,
-            params=params,
+            method,
+            url,
             headers={
                 "Client-Id": self._credentials.client_id,
                 "Authorization": f"Bearer {self._token}",
             },
             max_retries=self._max_retries,
             sleep=self._sleep,
+            **kwargs,
         )
 
     def _fetch_token(self) -> str:
@@ -228,15 +241,39 @@ def fetch_games(client: TwitchClient, game_ids: list[str]) -> dict[str, GameInfo
 
     Twitch silently leaves out ids it does not know, so the result may be smaller.
     """
-    found: dict[str, GameInfo] = {}
-    for start in range(0, len(game_ids), PAGE_SIZE):
-        batch = game_ids[start : start + PAGE_SIZE]
-        body = client.get("/games", {"id": batch})
+    return {g.twitch_game_id: g for g in _lookup_games(client, "id", game_ids)}
+
+
+def fetch_games_by_name(client: TwitchClient, names: list[str]) -> list[GameInfo]:
+    """Look categories up by title, 100 at a time.
+
+    Twitch ignores case but otherwise wants the exact title, leaves out names it does not
+    know, and does not say which name a result belongs to. It can also return a category
+    whose title differs from the one asked for, so callers should check the names.
+    """
+    return _lookup_games(client, "name", names)
+
+
+def search_categories(client: TwitchClient, query: str, first: int = 20) -> list[tuple[str, str]]:
+    """(id, name) of categories whose title words start like the query (GET /search/categories).
+
+    Loose by design ("Raft" also finds "Raftcraft"); the results carry no IGDB id.
+    """
+    body = client.get("/search/categories", {"query": query, "first": first})
+    return [(item["id"], item["name"]) for item in body.get("data", [])]
+
+
+def _lookup_games(client: TwitchClient, param: str, values: list[str]) -> list[GameInfo]:
+    found: list[GameInfo] = []
+    for start in range(0, len(values), PAGE_SIZE):
+        body = client.get("/games", {param: values[start : start + PAGE_SIZE]})
         for item in body.get("data", []):
-            found[item["id"]] = GameInfo(
-                twitch_game_id=item["id"],
-                name=item["name"],
-                igdb_id=parse_igdb_id(item.get("igdb_id")),
+            found.append(
+                GameInfo(
+                    twitch_game_id=item["id"],
+                    name=item["name"],
+                    igdb_id=parse_igdb_id(item.get("igdb_id")),
+                )
             )
     return found
 
