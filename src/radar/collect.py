@@ -1,12 +1,25 @@
 """Main entry point: `uv run python -m radar.collect`.
 
-Collectors are added step by step; for now only database creation is available.
+Collectors are added step by step. Available now:
+  --init-db                 create the database and its tables
+  --source twitch           measure the top Twitch games (all languages and Turkish)
+  --max-pages N             Twitch: pages of 100 streams per game and language, this run only
 """
 
 import argparse
+import logging
+import sqlite3
+import sys
+from typing import Any
 
 from radar import db
 from radar.config import load_config, project_path
+from radar.sources import twitch
+
+SOURCES = ("twitch",)
+
+# How many rows the verification table shows per language.
+TOP_N = 10
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -19,30 +32,115 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="create the database and its tables (safe to run more than once)",
     )
+    parser.add_argument(
+        "--source",
+        choices=SOURCES,
+        help="collect from this source now",
+    )
+    parser.add_argument(
+        "--max-pages",
+        type=positive_int,
+        metavar="N",
+        help="Twitch: pages of 100 streams to read per game and language "
+        "(overrides config.toml for this run)",
+    )
     return parser.parse_args(argv)
+
+
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def setup_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    # httpx logs every request at INFO level; keep only its warnings.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+def open_database(config: dict[str, Any]) -> sqlite3.Connection:
+    """Open data/radar.db and make sure all tables exist."""
+    conn = db.connect(project_path(config["paths"]["db"]))
+    db.init_db(conn)
+    return conn
 
 
 def init_database() -> None:
     config = load_config()
-    db_path = project_path(config["paths"]["db"])
-    conn = db.connect(db_path)
+    conn = open_database(config)
     try:
-        db.init_db(conn)
         tables = db.list_tables(conn)
     finally:
         conn.close()
 
-    print(f"Database ready: {db_path}")
+    print(f"Database ready: {project_path(config['paths']['db'])}")
     print(f"Tables ({len(tables)}): {', '.join(tables)}")
 
 
+def run_twitch(max_pages: int | None) -> None:
+    config = load_config()
+    credentials = twitch.Credentials.from_env()
+    conn = open_database(config)
+    try:
+        result = twitch.collect(conn, config, credentials, max_pages=max_pages)
+        print(
+            f"\nTwitch snapshot {result.collected_at}: {result.games} games, "
+            f"{result.rows_written} rows written, {result.requests_sent} requests"
+        )
+        for language in config["twitch"]["languages"]:
+            print_twitch_top(conn, result.collected_at, language, result.max_pages)
+        print(
+            f"\n+ = page limit ({result.max_pages}) reached: "
+            "the real viewer and channel counts may be higher."
+        )
+    finally:
+        conn.close()
+
+
+def print_twitch_top(
+    conn: sqlite3.Connection, collected_at: str, language: str, max_pages: int
+) -> None:
+    """Print the top games of one snapshot, read back from the database."""
+    shown = []
+    left_out = []  # non-game categories (Just Chatting etc.) ranked above the last game shown
+    for row in db.twitch_snapshot_ranking(conn, collected_at, language):
+        if len(shown) == TOP_N:
+            break
+        is_game = row[5]
+        (shown if is_game else left_out).append(row)
+
+    label = "all languages" if language == twitch.ALL_LANGUAGES else f"language={language}"
+    print(f"\nTop {TOP_N} games on Twitch ({label})")
+    print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}  Pages")
+    for rank, name, viewers, channels, pages, _ in shown:
+        mark = "+" if pages >= max_pages else " "
+        print(f"{rank:>4}  {name[:40]:<40} {viewers:>10,} {channels:>10,}{mark} {pages:>4}")
+    if left_out:
+        names = ", ".join(row[1] for row in left_out)
+        print(f"      Non-game categories not listed: {names}")
+
+
 def main(argv: list[str] | None = None) -> int:
+    # A game name the console cannot show becomes "?" instead of crashing the program.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    setup_logging()
     args = parse_args(argv)
+
+    if not args.init_db and args.source is None:
+        print("Nothing to do. Use --init-db, or --source twitch to collect.")
+        return 0
     if args.init_db:
         init_database()
-        return 0
-
-    print("No collectors are implemented yet. Use --init-db to create the database.")
+    if args.source == "twitch":
+        run_twitch(args.max_pages)
     return 0
 
 

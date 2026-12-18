@@ -4,6 +4,9 @@ All timestamps are stored as ISO 8601 text in UTC.
 """
 
 import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -110,3 +113,93 @@ def list_tables(conn: sqlite3.Connection) -> list[str]:
         "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
     ).fetchall()
     return [name for (name,) in rows]
+
+
+def utc_now() -> str:
+    """Current UTC time as ISO 8601 text with whole seconds, e.g. 2026-12-18T09:00:00+00:00."""
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+# --- Twitch --------------------------------------------------------------------------------
+#
+# The write functions below do not commit. The caller wraps them in one `with conn:` block,
+# so a source's data is saved completely or not at all.
+
+
+@dataclass(frozen=True)
+class TwitchGameRow:
+    twitch_game_id: str
+    name: str
+    igdb_id: int | None
+    is_game: bool
+
+
+@dataclass(frozen=True)
+class TwitchSnapshotRow:
+    collected_at: str
+    twitch_game_id: str
+    language: str
+    viewers: int
+    channels: int
+    rank: int | None
+    pages_fetched: int
+
+
+def upsert_twitch_games(
+    conn: sqlite3.Connection, games: Iterable[TwitchGameRow], seen_at: str
+) -> None:
+    """Add new Twitch games; for known ones refresh name, IGDB id and is_game.
+
+    `first_seen` is set only when a game is added and never changed afterwards.
+    An IGDB id that Twitch stops sending does not erase the one already stored.
+    """
+    conn.executemany(
+        """
+        INSERT INTO games (name, twitch_game_id, igdb_id, is_game, first_seen)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (twitch_game_id) DO UPDATE SET
+            name    = excluded.name,
+            igdb_id = COALESCE(excluded.igdb_id, games.igdb_id),
+            is_game = excluded.is_game
+        """,
+        [(g.name, g.twitch_game_id, g.igdb_id, int(g.is_game), seen_at) for g in games],
+    )
+
+
+def insert_twitch_snapshots(
+    conn: sqlite3.Connection, rows: Iterable[TwitchSnapshotRow]
+) -> int:
+    """Insert one measurement per game and language. Returns the number of rows written."""
+    values = [
+        (r.collected_at, r.twitch_game_id, r.language, r.viewers, r.channels, r.rank,
+         r.pages_fetched)
+        for r in rows
+    ]
+    conn.executemany(
+        """
+        INSERT INTO twitch_snapshots
+            (collected_at, twitch_game_id, language, viewers, channels, rank, pages_fetched)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        values,
+    )
+    return len(values)
+
+
+def twitch_snapshot_ranking(
+    conn: sqlite3.Connection, collected_at: str, language: str
+) -> list[tuple[int, str, int, int, int, int]]:
+    """One Twitch measurement, ranked: (rank, name, viewers, channels, pages_fetched, is_game).
+
+    Categories without a rank (no live streams in that language) are left out.
+    """
+    return conn.execute(
+        """
+        SELECT s.rank, g.name, s.viewers, s.channels, s.pages_fetched, g.is_game
+        FROM twitch_snapshots AS s
+        JOIN games AS g ON g.twitch_game_id = s.twitch_game_id
+        WHERE s.collected_at = ? AND s.language = ? AND s.rank IS NOT NULL
+        ORDER BY s.rank
+        """,
+        (collected_at, language),
+    ).fetchall()

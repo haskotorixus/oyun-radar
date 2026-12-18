@@ -5,8 +5,8 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 1 of 9: project skeleton and database schema.
-> No data is collected yet.
+> **Status:** Phase 1 (collector + SQLite), step 2 of 9: the Twitch collector works.
+> Kick, IGDB, Steam and SteamSpy collectors follow.
 
 ## Only official APIs are used
 
@@ -58,6 +58,23 @@ uv run python -m radar.collect --init-db
 
 The database is written to `data/radar.db`. Collected data, including review texts, is never
 committed to this repository.
+
+### Twitch
+
+```powershell
+uv run python -m radar.collect --source twitch
+```
+
+This takes the 100 most watched Twitch categories (`/helix/games/top`), then for each one adds up
+the viewers and channels of its live streams (`/helix/streams`), once for all languages and once
+for Turkish only. It prints the top 10 games of both measurements, read back from the database.
+
+- Stream lists are read in pages of 100, at most `max_stream_pages_per_game` pages per game and
+  language (`config.toml`). For big games the totals are therefore a lower bound;
+  `pages_fetched` in `twitch_snapshots` records how many pages held streams.
+- `--max-pages N` overrides that limit for one run, e.g. `--max-pages 2` for a quick test.
+- Categories such as Just Chatting are stored but marked `is_game = 0` (list in `config.toml`).
+- A full run with 2 pages takes about two minutes and stays well inside Twitch's rate limit.
 
 ## Tests
 
