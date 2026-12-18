@@ -5,6 +5,7 @@ Collectors are added step by step. Available now:
   --source twitch           measure Twitch: top games in all languages, every Turkish stream
   --source kick             measure Kick: every Turkish stream, grouped by category
   --source igdb             link Kick categories to Twitch games, find Steam app ids (IGDB)
+  --source steam            measure current Steam players of every game with a Steam app id
   --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
 """
 
@@ -16,9 +17,9 @@ from typing import Any
 
 from radar import db
 from radar.config import load_config, project_path
-from radar.sources import igdb, kick, twitch
+from radar.sources import igdb, kick, steam, twitch
 
-SOURCES = ("twitch", "kick", "igdb")
+SOURCES = ("twitch", "kick", "igdb", "steam")
 
 # How many rows the verification table shows per language.
 TOP_N = 10
@@ -233,6 +234,34 @@ def print_audience(conn: sqlite3.Connection, title: str, where: str) -> None:
         )
 
 
+def run_steam() -> None:
+    config = load_config()
+    conn = open_database(config)
+    try:
+        result = steam.collect(conn, config)
+        print(
+            f"\nSteam snapshot {result.collected_at}: {result.apps} apps asked, "
+            f"{result.rows_written} rows written, {result.requests_sent} requests"
+        )
+        if result.missing:
+            print(f"  no player count from Steam for {len(result.missing)} app ids: "
+                  f"{', '.join(map(str, result.missing))}")
+
+        # Extra apps from config.toml have no games row: name them after their game.
+        extra_names = {
+            int(appid): f"{name} (extra app)"
+            for name, ids in config.get("steam_extra_apps", {}).items()
+            for appid in ids
+        }
+        print(f"\nTop {TOP_N} games on Steam (current players)")
+        print(f"{'#':>4}  {'Game':<40} {'Players':>10} {'App id':>10}")
+        for row in db.steam_snapshot_ranking(conn, result.collected_at, TOP_N):
+            name = row.name or extra_names.get(row.steam_appid, "?")
+            print(f"{row.rank:>4}  {name[:40]:<40} {row.current_players:>10,} {row.steam_appid:>10}")
+    finally:
+        conn.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     # A game name the console cannot show becomes "?" instead of crashing the program.
     if hasattr(sys.stdout, "reconfigure"):
@@ -251,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
         run_kick()
     elif args.source == "igdb":
         run_igdb()
+    elif args.source == "steam":
+        run_steam()
     return 0
 
 

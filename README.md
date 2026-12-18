@@ -5,8 +5,8 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 4 of 9: the Twitch and Kick collectors work, and
-> games are linked across Twitch, Kick and Steam. The Steam and SteamSpy collectors follow.
+> **Status:** Phase 1 (collector + SQLite), step 5 of 9: the Twitch, Kick and Steam player
+> collectors work, and games are linked across the three. Steam reviews and SteamSpy follow.
 
 ## Only official APIs are used
 
@@ -130,6 +130,24 @@ the most watched games in each group.
 Kick sometimes has two categories for one game (e.g. "Minecraft" and "Minecraft: Java Edition").
 A game row holds one Kick category, so the second one stays a separate row; its measurements are
 still stored.
+
+### Steam players
+
+```powershell
+uv run python -m radar.collect --source steam
+```
+
+Reads the current player count of every game that has a Steam app id
+(`ISteamUserStats/GetNumberOfCurrentPlayers`, no key needed), one request per app, and prints
+the top 10. About 270 apps today; with `players_request_interval_seconds` (0.2 s) between
+requests a run takes under two minutes.
+
+- `[steam_extra_apps]` in `config.toml` adds more apps of the same game (GTA V has a Legacy and
+  an Enhanced app). Each app gets its own rows in `steam_snapshots`.
+- Steam gives no count for some apps, mostly games that are not released yet. They are skipped
+  and logged.
+- Other errors (after retries) stop the run and nothing is written, so a snapshot is never
+  half full.
 
 ## Tests
 

@@ -468,3 +468,58 @@ def link_summary(conn: sqlite3.Connection) -> LinkSummary:
         """
     ).fetchone()
     return LinkSummary(*(value or 0 for value in row))
+
+
+# --- Steam ---------------------------------------------------------------------------------
+
+
+def steam_appids_of_games(conn: sqlite3.Connection) -> list[int]:
+    """Steam app ids of all games (is_game = 1), each once, in ascending order."""
+    rows = conn.execute(
+        "SELECT DISTINCT steam_appid FROM games "
+        "WHERE is_game = 1 AND steam_appid IS NOT NULL ORDER BY steam_appid"
+    ).fetchall()
+    return [appid for (appid,) in rows]
+
+
+@dataclass(frozen=True)
+class SteamSnapshotRow:
+    collected_at: str
+    steam_appid: int
+    current_players: int
+
+
+def insert_steam_snapshots(conn: sqlite3.Connection, rows: list[SteamSnapshotRow]) -> int:
+    """Insert one player count per Steam app. Returns the number of rows written."""
+    conn.executemany(
+        "INSERT INTO steam_snapshots (collected_at, steam_appid, current_players) VALUES (?, ?, ?)",
+        [(r.collected_at, r.steam_appid, r.current_players) for r in rows],
+    )
+    return len(rows)
+
+
+@dataclass(frozen=True)
+class SteamRankingRow:
+    rank: int
+    steam_appid: int
+    name: str | None  # None for an app with no games row (an extra app from config.toml)
+    current_players: int
+
+
+def steam_snapshot_ranking(
+    conn: sqlite3.Connection, collected_at: str, limit: int
+) -> list[SteamRankingRow]:
+    """One Steam measurement, most players first, with the game name where there is one."""
+    rows = conn.execute(
+        """
+        SELECT s.steam_appid,
+               (SELECT MIN(g.name) FROM games AS g WHERE g.steam_appid = s.steam_appid),
+               s.current_players
+        FROM steam_snapshots AS s
+        WHERE s.collected_at = ?
+        ORDER BY s.current_players DESC, s.steam_appid
+        LIMIT ?
+        """,
+        (collected_at, limit),
+    ).fetchall()
+    return [SteamRankingRow(rank, *row) for rank, row in enumerate(rows, start=1)]

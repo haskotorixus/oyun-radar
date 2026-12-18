@@ -40,6 +40,9 @@ max_pages = 20
 request_interval_seconds = 1.0
 
 [steam]
+# Current players: one request per Steam app. Steam publishes no rate limit for this call,
+# so requests are kept at least this far apart.
+players_request_interval_seconds = 0.2
 # Upper limit of new reviews stored per game per day, for each review language.
 reviews_per_game_per_day = 100
 # "all" = every language.
@@ -120,3 +123,8 @@ names = [
 "Euro Truck Simulator 2" = 227300  # no IGDB id on Twitch
 "Age of Empires II" = 813780  # Definitive Edition; no IGDB id on Twitch
 "Ready or Not" = 1144200  # IGDB's other app (840820) does not exist on Steam
+
+[steam_extra_apps]
+# Game name -> more Steam app ids of the same game whose players are measured too. Each app
+# gets its own rows in steam_snapshots; add them up per game when analysing.
+"Grand Theft Auto V" = [3240220]  # Enhanced; the game row holds Legacy (271590)
