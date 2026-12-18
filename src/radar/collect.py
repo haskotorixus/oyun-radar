@@ -3,6 +3,7 @@
 Collectors are added step by step. Available now:
   --init-db                 create the database and its tables
   --source twitch           measure Twitch: top games in all languages, every Turkish stream
+  --source kick             measure Kick: every Turkish stream, grouped by category
   --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
 """
 
@@ -14,9 +15,9 @@ from typing import Any
 
 from radar import db
 from radar.config import load_config, project_path
-from radar.sources import twitch
+from radar.sources import kick, twitch
 
-SOURCES = ("twitch",)
+SOURCES = ("twitch", "kick")
 
 # How many rows the verification table shows per language.
 TOP_N = 10
@@ -136,6 +137,43 @@ def print_twitch_top(
         print(f"      Non-game categories not listed: {names}")
 
 
+def run_kick() -> None:
+    config = load_config()
+    credentials = kick.Credentials.from_env()
+    conn = open_database(config)
+    try:
+        result = kick.collect(conn, config, credentials)
+        print(
+            f"\nKick snapshot {result.collected_at}: {result.streams} live streams "
+            f"(language={result.language}) in {result.categories} categories, "
+            f"{result.rows_written} rows written, {result.requests_sent} requests"
+        )
+        print_kick_top(conn, result.collected_at, result.language)
+        if result.truncated:
+            print("\n+ = page limit reached: the real viewer and channel counts are higher.")
+    finally:
+        conn.close()
+
+
+def print_kick_top(conn: sqlite3.Connection, collected_at: str, language: str) -> None:
+    """Print the top games of one Kick snapshot, read back from the database."""
+    shown: list[db.KickRankingRow] = []
+    left_out: list[db.KickRankingRow] = []  # non-games ranked above the last game shown
+    for row in db.kick_snapshot_ranking(conn, collected_at, language):
+        if len(shown) == TOP_N:
+            break
+        (shown if row.is_game else left_out).append(row)
+
+    print(f"\nTop {TOP_N} games on Kick (language={language}, all live streams)")
+    print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}")
+    for row in shown:
+        mark = "+" if row.channels_capped else " "
+        print(f"{row.rank:>4}  {row.name[:40]:<40} {row.viewers:>10,} {row.channels:>10,}{mark}")
+    if left_out:
+        names = ", ".join(row.name for row in left_out)
+        print(f"      Non-game categories not listed: {names}")
+
+
 def main(argv: list[str] | None = None) -> int:
     # A game name the console cannot show becomes "?" instead of crashing the program.
     if hasattr(sys.stdout, "reconfigure"):
@@ -144,12 +182,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
     if not args.init_db and args.source is None:
-        print("Nothing to do. Use --init-db, or --source twitch to collect.")
+        print(f"Nothing to do. Use --init-db, or --source ({' | '.join(SOURCES)}) to collect.")
         return 0
     if args.init_db:
         init_database()
     if args.source == "twitch":
         run_twitch(args.max_pages)
+    elif args.source == "kick":
+        run_kick()
     return 0
 
 

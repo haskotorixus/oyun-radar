@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS kick_snapshots (
     language         TEXT    NOT NULL,
     viewers          INTEGER NOT NULL,
     channels         INTEGER NOT NULL,
-    -- 1 = the API returned its maximum of 100 streams, so `channels` means "at least".
+    -- 1 = the scan stopped at its page limit, so `channels` and `viewers` mean "at least".
     channels_capped  INTEGER NOT NULL CHECK (channels_capped IN (0, 1)),
     rank             INTEGER,
     PRIMARY KEY (collected_at, kick_category_id, language)
@@ -223,4 +223,95 @@ def twitch_snapshot_ranking(
     return [
         TwitchRankingRow(rank, name, viewers, channels, pages, bool(is_game), bool(in_top))
         for rank, name, viewers, channels, pages, is_game, in_top in rows
+    ]
+
+
+# --- Kick ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class KickCategoryRow:
+    kick_category_id: int
+    name: str
+    is_game: bool
+
+
+@dataclass(frozen=True)
+class KickSnapshotRow:
+    collected_at: str
+    kick_category_id: int
+    language: str
+    viewers: int
+    channels: int
+    channels_capped: bool
+    rank: int | None
+
+
+@dataclass(frozen=True)
+class KickRankingRow:
+    rank: int
+    name: str
+    viewers: int
+    channels: int
+    channels_capped: bool
+    is_game: bool
+
+
+def upsert_kick_categories(
+    conn: sqlite3.Connection, categories: Iterable[KickCategoryRow], seen_at: str
+) -> None:
+    """Add new Kick categories to `games`; for known ones refresh name and is_game.
+
+    Matching Kick categories to Twitch games is a later step. Once a row is linked to a Twitch
+    game, the Twitch name stays: Kick's name only replaces the name of Kick-only rows.
+    """
+    conn.executemany(
+        """
+        INSERT INTO games (name, kick_category_id, is_game, first_seen)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (kick_category_id) DO UPDATE SET
+            name    = CASE WHEN games.twitch_game_id IS NULL
+                           THEN excluded.name ELSE games.name END,
+            is_game = CASE WHEN games.twitch_game_id IS NULL
+                           THEN excluded.is_game ELSE games.is_game END
+        """,
+        [(c.name, c.kick_category_id, int(c.is_game), seen_at) for c in categories],
+    )
+
+
+def insert_kick_snapshots(conn: sqlite3.Connection, rows: Iterable[KickSnapshotRow]) -> int:
+    """Insert one measurement per category and language. Returns the number of rows written."""
+    values = [
+        (r.collected_at, r.kick_category_id, r.language, r.viewers, r.channels,
+         int(r.channels_capped), r.rank)
+        for r in rows
+    ]
+    conn.executemany(
+        """
+        INSERT INTO kick_snapshots
+            (collected_at, kick_category_id, language, viewers, channels, channels_capped, rank)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        values,
+    )
+    return len(values)
+
+
+def kick_snapshot_ranking(
+    conn: sqlite3.Connection, collected_at: str, language: str
+) -> list[KickRankingRow]:
+    """One Kick measurement in one language, ordered by rank."""
+    rows = conn.execute(
+        """
+        SELECT s.rank, g.name, s.viewers, s.channels, s.channels_capped, g.is_game
+        FROM kick_snapshots AS s
+        JOIN games AS g ON g.kick_category_id = s.kick_category_id
+        WHERE s.collected_at = ? AND s.language = ? AND s.rank IS NOT NULL
+        ORDER BY s.rank
+        """,
+        (collected_at, language),
+    ).fetchall()
+    return [
+        KickRankingRow(rank, name, viewers, channels, bool(capped), bool(is_game))
+        for rank, name, viewers, channels, capped, is_game in rows
     ]

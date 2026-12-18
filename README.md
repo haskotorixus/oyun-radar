@@ -5,8 +5,8 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 2 of 9: the Twitch collector works.
-> Kick, IGDB, Steam and SteamSpy collectors follow.
+> **Status:** Phase 1 (collector + SQLite), step 3 of 9: the Twitch and Kick collectors work.
+> IGDB matching, Steam and SteamSpy collectors follow.
 
 ## Only official APIs are used
 
@@ -18,7 +18,7 @@ endpoints.
 | Source | What is collected | How often |
 |---|---|---|
 | Twitch (Helix API) | Top games, viewers and channels per game (all languages and Turkish) | Every 4 hours |
-| Kick (public API) | Top Turkish live categories, viewers and channels | Every 4 hours |
+| Kick (public API v2) | Every Turkish live stream, grouped by category: viewers and channels | Every 4 hours |
 | IGDB | Mapping from Twitch games to Steam app IDs | With Twitch |
 | Steam Web API | Current player counts | Every 4 hours |
 | Steam store reviews | New reviews (all languages and Turkish) | Daily |
@@ -81,6 +81,23 @@ In `twitch_snapshots`, `pages_fetched` counts pages that held streams: per game 
 whole scan for `tr`. Categories such as Just Chatting are stored but marked `is_game = 0` (list
 in `config.toml`). A run with `--max-pages 2` takes under two minutes and stays well inside
 Twitch's rate limit.
+
+### Kick
+
+```powershell
+uv run python -m radar.collect --source kick
+```
+
+Every live Turkish stream is read from Kick's public API v2 (`/public/v2/livestreams?language_code=tr`,
+up to 1000 streams per request, following `next_cursor`) and grouped by category. About 2,300
+streams today, so a run needs 3–4 requests and a few seconds. It prints the top 10 games, read
+back from the database.
+
+- Kick publishes no rate limit; requests are kept at least `request_interval_seconds` apart.
+- `max_pages` in `config.toml` is a safety limit. If it is ever reached, the rows are marked
+  `channels_capped = 1`: the counts are then lower bounds.
+- Kick categories are stored in `games` with their `kick_category_id`. Linking them to Twitch
+  games (and so to Steam) is the next step.
 
 ## Tests
 

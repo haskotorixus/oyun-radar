@@ -32,10 +32,11 @@ max_stream_pages_per_game = 5
 max_pages_per_language_scan = 30
 
 [kick]
+# Official public API v2: every live stream in this language is read and grouped by category.
 language = "tr"
-# How many top Turkish categories get their own per-category request.
-featured_categories = 20
-# Kick publishes no rate limit; stay around one request per second.
+# Safety limit on pages (up to 1000 streams each). About 2,300 Turkish streams today = 3 pages.
+max_pages = 20
+# Kick publishes no rate limit; keep at least this many seconds between requests.
 request_interval_seconds = 1.0
 
 [steam]
@@ -75,6 +76,8 @@ names = [
     "Slots",
     "Slots & Casino",
     "Virtual Casino",
+    # Kick catch-all for assorted games; cannot be linked to one Steam game.
+    "Games + Demos",
 ]
 
 [manual_matches]
