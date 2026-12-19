@@ -7,6 +7,7 @@
   radar trends [SOURCE] [--days D] [...]   biggest gains: last D days vs the D days before
   radar genres [--by KIND] [--sort COL]    audience by genre, theme, mode, perspective or tag
   radar complaints [show|run] [...]        what players complain about in negative reviews
+  radar report [--days D]                  write this week's Markdown report (reports/)
   radar schedule on|off                    register or remove the hourly Windows task
 
 Install it from the cloned repo with `uv tool install --editable .`, or from GitHub with
@@ -17,7 +18,9 @@ live in the home folder (see config.py). Inside the repo, `uv run radar ...` wor
 import argparse
 import sqlite3
 
-from radar import collect, complaints, db, genres, schedule, setup, show, status, trends
+from radar import (
+    collect, complaints, db, genres, report, schedule, setup, show, status, trends,
+)
 from radar.config import find_home, home, home_path, load_config
 
 
@@ -144,6 +147,20 @@ def build_parser() -> argparse.ArgumentParser:
                                    "NAME")
     complaints_parser.set_defaults(command_parser=complaints_parser)
 
+    report_parser = commands.add_parser(
+        "report",
+        help="write this week's report: games, genres, reviews, gaps (Markdown)",
+        description="Write the weekly report to reports/YYYY-Www.md in the home folder (the "
+        "ISO week of today; running it again the same week replaces the file): biggest "
+        "gains and losses, genres and Steam tags, negative reviews, the newest complaint "
+        "analysis if there is one, and a gap section for a solo developer, marked as a "
+        "hypothesis. Every number is counted from the database; no API is asked.",
+    )
+    report_parser.add_argument("--days", type=collect.positive_int, default=trends.DEFAULT_DAYS,
+                               metavar="D",
+                               help=f"length of each period (default: {trends.DEFAULT_DAYS})")
+    report_parser.set_defaults(command_parser=report_parser)
+
     schedule_parser = commands.add_parser(
         "schedule",
         help="register or remove the hourly Windows task",
@@ -240,6 +257,20 @@ def run_complaints(args: argparse.Namespace) -> int:
     return 0 if shown else 1
 
 
+def run_report(args: argparse.Namespace) -> int:
+    """Write the report file. Exit code 1 if there is nothing to report yet."""
+    config = load_config()
+    conn = open_existing_database(config)
+    if conn is None:
+        return 1
+    try:
+        db.init_db(conn)  # adds the newer tables to a database made by an older version
+        path = report.write_report(conn, config, args.days)
+    finally:
+        conn.close()
+    return 0 if path else 1
+
+
 def run_status() -> int:
     config = load_config()
     return status.show_status(
@@ -265,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_genres(args)
     if args.command == "complaints":
         return run_complaints(args)
+    if args.command == "report":
+        return run_report(args)
     return run_top(args)
 
 

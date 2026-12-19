@@ -164,8 +164,8 @@ Steam and SteamSpy need no keys.
 
 ### Where things live
 
-Settings (`config.toml`), keys (`.env`), the database (`data/radar.db`) and logs (`logs/`) are
-kept in one **home folder**, the first of:
+Settings (`config.toml`), keys (`.env`), the database (`data/radar.db`), logs (`logs/`) and
+weekly reports (`reports/`) are kept in one **home folder**, the first of:
 
 1. the folder in the `RADAR_HOME` environment variable;
 2. the project folder, when `radar` runs from a clone;
@@ -190,6 +190,7 @@ new home folder; edit that copy to change limits, languages and name mappings.
 | `radar genres [--by genre\|theme\|mode\|perspective\|tag] [--sort global\|local\|steam] [--rising] [--days 7]` | Average audience per genre (or IGDB theme, game mode, player perspective, or Steam tag): Twitch all languages, Twitch + Kick in Turkish, and Steam players, each with its share and its change against the 7 days before. A game counts in each of its genres; `--rising` orders by the largest gain in percent. |
 | `radar complaints [-n 10] [--game NAME]` | What players complain about, from the newest [complaint analysis](#-complaint-analysis): complaint categories across all games, then the top themes of each game with counts, the Turkish share and a quote (no API calls). |
 | `radar complaints run [--dry-run] [--limit N]` | Sends the negative reviews of the last 7 days to the language model API as one batch, then waits up to 15 minutes (`--wait`) for the answers; run it again later to collect them. `--dry-run` shows what would be sent and the estimated cost, and sends nothing. |
+| `radar report [--days 7]` | Writes this week's [report](#-weekly-report) to `reports/YYYY-Www.md` in the home folder (no API calls). |
 | `radar schedule on` / `off` | Registers or removes the hourly task (see [Scheduling](#-scheduling)). |
 | `uv run pytest` | Runs the tests, in a clone (no network needed). |
 
@@ -436,6 +437,25 @@ with their votes (JSON, most votes first). It prints the top 10 games by estimat
 
 </details>
 
+## 📰 Weekly report
+
+`radar report` writes this week's report to `reports/YYYY-Www.md` in the home folder, named
+after the ISO week of today; a second run in the same week replaces it. It reads only the
+database: no API call and no language model, every number and sentence comes from code.
+
+1. **Data.** How many snapshots and reviews the numbers stand on.
+2. **Games.** Per source and language, the biggest gains and losses in average audience, as in
+   `radar trends`. Until the 7 days before have snapshots, the biggest games instead.
+3. **Genres.** IGDB genres by global viewers and Steam tags by Steam players, each with the
+   Turkish viewers, shares and changes, and the genres and tags rising fastest.
+4. **Steam reviews.** The games with the most negative reviews this week, in all languages and
+   in Turkish; then the newest [complaint analysis](#-complaint-analysis), if there is one.
+5. **Gap for a solo developer.** A hypothesis to check, not a finding: Steam tags whose players
+   are spread over several games (the biggest holds at most half), where indie games hold a
+   good share. Each comes with its change in players and viewers, its biggest game, the share
+   of indie games and of recent releases, its negative reviews and, with a complaint analysis,
+   its most common complaints. The conditions are in `config.toml` under `[report]`.
+
 ## 💬 Complaint analysis
 
 `radar complaints run` reads the negative Steam reviews written in the last 7 days and asks a
@@ -502,8 +522,9 @@ Everything lives in one SQLite file, `data/radar.db` in the home folder.
 - [x] Rising and falling games: `radar trends`
 - [x] Audience by genre, theme, game mode, perspective and Steam tag: `radar genres`
 - [ ] What players complain about, from reviews
-- [ ] Gaps a solo developer could fill
-- [ ] Weekly report
+- [x] Gaps a solo developer could fill, as a hypothesis
+- [x] Weekly report: `radar report`
+- [ ] The report on a schedule, shown in `radar status`
 
 ## 📄 License
 

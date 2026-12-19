@@ -1234,3 +1234,36 @@ def review_texts(conn: sqlite3.Connection, ids: list[str]) -> dict[str, Negative
         ).fetchall()
         found.update((row[0], NegativeReview(*row)) for row in rows)
     return found
+
+
+# --- Weekly report (`radar report`) --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReviewCount:
+    reviews: int
+    negative: int
+    local_reviews: int  # in the local language
+    local_negative: int
+
+
+def review_counts(
+    conn: sqlite3.Connection, start: str, end: str, local_language: str
+) -> dict[int, ReviewCount]:
+    """Per Steam app: the stored reviews written in [start, end), how many of them are
+    negative, and the same for the reviews in the local language."""
+    rows = conn.execute(
+        "SELECT steam_appid, COUNT(*), SUM(voted_up = 0), SUM(language = ?), "
+        "SUM(language = ? AND voted_up = 0) FROM reviews "
+        "WHERE created_at >= ? AND created_at < ? GROUP BY steam_appid",
+        (local_language, local_language, start, end),
+    ).fetchall()
+    return {row[0]: ReviewCount(*row[1:]) for row in rows}
+
+
+def igdb_first_releases(conn: sqlite3.Connection) -> dict[int, str]:
+    """IGDB id -> first release date (YYYY-MM-DD), for the games IGDB has a date for."""
+    rows = conn.execute(
+        "SELECT igdb_id, first_release FROM igdb_games WHERE first_release IS NOT NULL"
+    )
+    return dict(rows)

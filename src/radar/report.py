@@ -1,0 +1,525 @@
+"""`radar report`: the weekly report, one Markdown file per week in the home folder.
+
+The file is reports/YYYY-Www.md, named after the ISO week (local time) the period ends in;
+running the command again in the same week replaces it. Every number and every sentence comes
+from code and the database: no API is asked and no language model writes anything.
+
+1. Data: the snapshots and reviews behind the numbers.
+2. Games: biggest gains and losses in average audience per source (trends.py).
+3. Genres: audience per IGDB genre and per Steam tag (genres.py).
+4. Steam reviews: the games with the most negative reviews, then the newest complaint
+   analysis if there is one (`radar complaints`, optional).
+5. Gap for a solo developer: a hypothesis to check, not a finding. Steam tags whose players
+   are spread over several games and where indie games and recent releases hold a good share.
+"""
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from radar import complaints, db, genres, trends
+from radar.config import home_path
+
+DEFAULT_FOLDER = "reports"
+ROWS = 10  # rows per table
+LOSSES = 5
+RISING = 5  # genres (tags) per column in "Rising fastest"
+COMPLAINT_GAMES = 5
+GAP_NOTES = 3  # gap candidates described in a sentence
+GAP_COMPLAINTS = 2  # complaint categories named per tag
+INDIE_TAG = "Indie"
+# Used when config.toml has no [report] section (a copy made before it existed).
+DEFAULT_SETTINGS = {
+    "gap_min_games": 3,
+    "gap_max_top_share": 0.5,
+    "gap_min_indie_share": 0.2,
+    "recent_years": 2,
+}
+
+
+def report_settings(config: dict[str, Any]) -> dict[str, Any]:
+    return {**DEFAULT_SETTINGS, **config.get("report", {})}
+
+
+def report_path(config: dict[str, Any], end: datetime) -> Path:
+    """reports/YYYY-Www.md in the home folder, for the ISO week (local time) of `end`."""
+    year, week, _ = end.astimezone().isocalendar()
+    return home_path(config["paths"].get("reports", DEFAULT_FOLDER)) / f"{year}-W{week:02d}.md"
+
+
+# --- Markdown ------------------------------------------------------------------------------
+
+
+def cell(value: str) -> str:
+    return value.replace("|", "\\|").replace("\n", " ")
+
+
+def md_table(head: list[str], rows: list[list[str]], left: int = 1) -> list[str]:
+    """A Markdown table: the first `left` columns aligned left, the others right."""
+    align = [":---"] * left + ["---:"] * (len(head) - left)
+    lines = [f"| {' | '.join(head)} |", f"|{'|'.join(align)}|"]
+    lines += [f"| {' | '.join(cell(value) for value in row)} |" for row in rows]
+    return [*lines, ""]
+
+
+def number(value: float) -> str:
+    return f"{round(value):,}"
+
+
+def share(part: float, whole: float) -> str:
+    return f"{part / whole:.0%}" if whole else "-"
+
+
+def change(ratio: float | None) -> str:
+    return "-" if ratio is None else f"{ratio:+.0%}"
+
+
+# --- 1. Data -------------------------------------------------------------------------------
+
+
+def review_totals(counts: dict[int, db.ReviewCount]) -> tuple[int, int, int, int]:
+    """Reviews, negative, local reviews, local negative, summed over every app."""
+    return (sum(c.reviews for c in counts.values()), sum(c.negative for c in counts.values()),
+            sum(c.local_reviews for c in counts.values()),
+            sum(c.local_negative for c in counts.values()))
+
+
+def data_section(
+    tables: list[trends.TrendTable],
+    reviews_now: dict[int, db.ReviewCount],
+    reviews_before: dict[int, db.ReviewCount],
+    local: str,
+    days: int,
+) -> list[str]:
+    span = trends.span(days)
+    rows = [[trends.title(t.source, t.language), f"{t.snapshots:,}", f"{t.previous_snapshots:,}"]
+            for t in tables]
+    now, _, local_now, _ = review_totals(reviews_now)
+    before, _, local_before, _ = review_totals(reviews_before)
+    lines = ["## Data", "", *md_table(["Snapshots", f"Last {span}", f"The {span} before"], rows)]
+    lines += [f"Steam reviews written: {now:,} in the last {span} ({local_now:,} "
+              f"{local.capitalize()}), {before:,} in the {span} before ({local_before:,}).", ""]
+    if any(t.snapshots and not t.previous_snapshots for t in tables):
+        lines += [f"Some measures have no snapshots in the {span} before yet: their changes "
+                  "show as \"-\", and their game tables list the biggest games instead of the "
+                  "biggest gains.", ""]
+    return lines
+
+
+# --- 2. Games ------------------------------------------------------------------------------
+
+
+def trend_rows(games: list[trends.GameTrend]) -> list[list[str]]:
+    rows = []
+    for rank, game in enumerate(games, start=1):
+        if game.previous is None:
+            before = diff = ratio = "-"
+        else:
+            before, diff = number(game.previous), f"{round(game.change):+,}"
+            ratio = change(game.change_ratio) if game.change_ratio is not None else "new"
+        average = number(game.average) + ("+" if game.capped else "")
+        rows.append([str(rank), game.name, average, before, diff, ratio])
+    return rows
+
+
+def games_section(tables: list[trends.TrendTable], days: int, floor: float) -> list[str]:
+    span = trends.span(days)
+    lines = ["## Games", ""]
+    for table in tables:
+        unit = "Players" if table.source == "steam" else "Viewers"
+        lines += [f"### {trends.title(table.source, table.language)}", ""]
+        if not table.snapshots:
+            lines += [f"No snapshots in the last {span}.", ""]
+            continue
+        if not table.comparable:
+            lines += ["Nothing to compare with yet. The biggest games, average per snapshot:", ""]
+            biggest = trends.most_watched(table, ROWS)
+            lines += md_table(["#", "Game", unit], [
+                [str(rank), game.name, number(game.average) + ("+" if game.capped else "")]
+                for rank, game in enumerate(biggest, start=1)
+            ], left=2)
+            continue
+        head = ["#", "Game", unit, "Before", "Change", "%"]
+        gains = trends.biggest_changes(table, floor, ROWS)
+        losses = trends.biggest_changes(table, floor, LOSSES, falling=True)
+        lines += [f"Biggest gains in average {unit.lower()} per snapshot (games averaging at "
+                  f"least {number(floor)} in one of the two periods):", ""]
+        lines += md_table(head, trend_rows(gains), left=2) if gains else ["None.", ""]
+        lines += ["Biggest losses:", ""]
+        lines += md_table(head, trend_rows(losses), left=2) if losses else ["None.", ""]
+    return lines
+
+
+# --- 3. Genres -----------------------------------------------------------------------------
+
+
+def audience_cells(report: genres.GenreReport, row: genres.TraitRow, column: str) -> list[str]:
+    audience = row.audience[column]
+    if not report.comparable[column]:
+        ratio = "-"
+    elif audience.change_ratio() is not None:
+        ratio = change(audience.change_ratio())
+    else:
+        ratio = "new" if audience.average > 0 else "-"
+    return [number(audience.average), share(audience.average, report.totals[column].average),
+            ratio]
+
+
+def genre_table(report: genres.GenreReport, sort: str, floor: float) -> list[str]:
+    local = report.local_language
+    title = genres.column_title(sort, local)
+    lines = [f"### {genres.KIND_TITLES[report.kind]}, by {title}", ""]
+    head = ["Genre" if report.kind == "genre" else "Tag", "Games"]
+    for column in genres.COLUMNS:
+        head += [genres.column_title(column, local), "Share", "Change"]
+    rows = genres.ordered(report, sort, rising=False, min_average=floor, limit=ROWS)
+    lines += md_table(head, [
+        [row.name, str(len(row.games))]
+        + [value for column in genres.COLUMNS for value in audience_cells(report, row, column)]
+        for row in rows
+    ])
+    rising = []
+    for column in genres.COLUMNS:
+        if not report.comparable[column]:
+            continue
+        top = [row for row in genres.ordered(report, column, True, floor, RISING)
+               if row.audience[column].change_ratio() > 0]
+        if top:
+            rising.append(f"- {genres.column_title(column, local)}: " + ", ".join(
+                f"{row.name} {change(row.audience[column].change_ratio())}" for row in top))
+    if rising:
+        lines += [f"Rising fastest, in percent (at least {number(floor)} in one of the two "
+                  "periods):", "", *rising, ""]
+    return lines
+
+
+# --- 4. Steam reviews ----------------------------------------------------------------------
+
+
+def reviews_section(
+    counts: dict[int, db.ReviewCount], names: dict[int, str], local: str
+) -> list[str]:
+    label = local.capitalize()
+    total, negative, local_total, local_negative = review_totals(counts)
+    lines = ["## Steam reviews", ""]
+    if not total:
+        return [*lines, "No reviews written in this period are stored.", ""]
+    lines += [f"{total:,} reviews written in this period are stored, {share(negative, total)} "
+              f"of them negative; {local_total:,} in {label}, {share(local_negative, local_total)}"
+              " negative.", ""]
+    angriest = sorted((item for item in counts.items() if item[1].negative),
+                      key=lambda item: (-item[1].negative, item[0]))[:ROWS]
+    if angriest:
+        lines += ["Most negative reviews:", ""]
+        lines += md_table(
+            ["#", "Game", "Reviews", "Negative", "Share", label, f"{label} negative", "Share"],
+            [[str(rank), names.get(appid, f"Steam app {appid}"), f"{c.reviews:,}",
+              f"{c.negative:,}", share(c.negative, c.reviews), f"{c.local_reviews:,}",
+              f"{c.local_negative:,}", share(c.local_negative, c.local_reviews)]
+             for rank, (appid, c) in enumerate(angriest, start=1)],
+            left=2,
+        )
+    return lines
+
+
+def complaint_section(
+    conn: sqlite3.Connection,
+    batch: db.LlmBatchRow | None,
+    names: dict[int, str],
+    local: str,
+    current: trends.Period,
+) -> list[str]:
+    lines = ["### Complaint analysis", ""]
+    if batch is None:
+        return [*lines, "None yet. The complaint analysis is optional and paid per use; "
+                "`radar complaints run --dry-run` shows what it would send and cost.", ""]
+    label = local.capitalize()
+    period = trends.Period(datetime.fromisoformat(batch.period_start),
+                           datetime.fromisoformat(batch.period_end))
+    answered = [g for g in db.analysed_games(conn, batch.batch_id, local) if g.status == "ok"]
+    total = sum(g.reviews for g in answered)
+    local_total = sum(g.local_reviews for g in answered)
+    lines.append(f"From the newest analysis: negative reviews written {period.local()} (local "
+                 f"time), {len(answered)} games, {total:,} reviews ({local_total:,} {label}).")
+    if period.end <= current.start:
+        lines.append("It covers an earlier period than this report.")
+    lines.append("")
+    categories = db.category_counts(conn, batch.batch_id, local)[:ROWS]
+    lines += md_table(["Category", "Games", "Reviews", "Share", label, "Share"], [
+        [c.category, str(c.games), f"{c.reviews:,}", share(c.reviews, total),
+         f"{c.local_reviews:,}", share(c.local_reviews, local_total)]
+        for c in categories
+    ])
+    themes: dict[int, list[db.ThemeCount]] = {}
+    for theme in db.theme_counts(conn, batch.batch_id, local):
+        themes.setdefault(theme.steam_appid, []).append(theme)
+    for game in answered[:COMPLAINT_GAMES]:
+        name = names.get(game.steam_appid, f"Steam app {game.steam_appid}")
+        lines += [f"**{name}**: {game.reviews} reviews ({game.local_reviews} {label})", ""]
+        for t in themes.get(game.steam_appid, [])[:complaints.THEMES_PER_GAME]:
+            lines.append(f"- [{t.category}] {t.label}: {t.reviews} reviews "
+                         f"({share(t.reviews, game.reviews)}), {label} {t.local_reviews}. "
+                         f"{t.summary}".rstrip())
+        lines.append("")
+    return lines
+
+
+# --- 5. Gap for a solo developer -----------------------------------------------------------
+
+
+@dataclass
+class TagGap:
+    name: str
+    players: float = 0.0  # sum of its games' average Steam players in the last D days
+    previous: float = 0.0  # the same in the D days before
+    games: list[tuple[float, str]] = field(default_factory=list)  # (players, name), playing now
+    indie: float = 0.0  # players of its games tagged Indie
+    recent: float = 0.0  # players of its games first released since the "recent" date
+    reviews: int = 0  # reviews of its games written in the last D days
+    negative: int = 0
+    complaints: dict[str, int] = field(default_factory=dict)  # category -> reviews
+
+    def biggest(self) -> tuple[float, str]:
+        return max(self.games) if self.games else (0.0, "")
+
+    def top_share(self) -> float:
+        return self.biggest()[0] / self.players if self.players else 1.0
+
+    def indie_share(self) -> float:
+        return self.indie / self.players if self.players else 0.0
+
+    def change_ratio(self) -> float | None:
+        return self.players / self.previous - 1 if self.previous else None
+
+
+def complaint_reviews(
+    conn: sqlite3.Connection, batch: db.LlmBatchRow | None, local: str
+) -> dict[int, dict[str, int]]:
+    """Steam app -> complaint category -> reviews, from the newest complaint analysis."""
+    result: dict[int, dict[str, int]] = {}
+    if batch is not None:
+        for theme in db.theme_counts(conn, batch.batch_id, local):
+            per_app = result.setdefault(theme.steam_appid, {})
+            per_app[theme.category] = per_app.get(theme.category, 0) + theme.reviews
+    return result
+
+
+def tag_gaps(
+    conn: sqlite3.Connection,
+    steam: trends.TrendTable,
+    reviews: dict[int, db.ReviewCount],
+    complained: dict[int, dict[str, int]],
+    recent_since: str,
+) -> list[TagGap]:
+    """Steam players, indie and recent shares, reviews and complaints per Steam tag (the top
+    SteamSpy tags of each game, as in `radar genres --by tag`)."""
+    tags = db.latest_steam_tags(conn)
+    igdb_of: dict[int, int] = {}
+    for game in db.all_games(conn):
+        if game.steam_appid is not None and game.igdb_id is not None:
+            igdb_of.setdefault(game.steam_appid, game.igdb_id)
+    released = db.igdb_first_releases(conn)
+    gaps: dict[str, TagGap] = {}
+    for game in steam.games:
+        appid = int(game.key)
+        text = tags.get(appid, "")
+        votes = json.loads(text) if text else {}
+        indie = isinstance(votes, dict) and INDIE_TAG in votes
+        release = released.get(igdb_of.get(appid, 0))
+        recent = release is not None and release >= recent_since
+        count = reviews.get(appid)
+        for name in genres.top_tags(text):
+            if name == INDIE_TAG:
+                continue
+            gap = gaps.setdefault(name, TagGap(name))
+            gap.previous += game.previous or 0.0
+            if game.average > 0:
+                gap.players += game.average
+                gap.games.append((game.average, game.name))
+                gap.indie += game.average if indie else 0.0
+                gap.recent += game.average if recent else 0.0
+            if count:
+                gap.reviews += count.reviews
+                gap.negative += count.negative
+            for category, n in complained.get(appid, {}).items():
+                gap.complaints[category] = gap.complaints.get(category, 0) + n
+    return list(gaps.values())
+
+
+def gap_candidates(
+    gaps: list[TagGap], settings: dict[str, Any], floor: float, comparable: bool
+) -> list[TagGap]:
+    """Tags that pass every condition: fastest growing first or, until there is a period to
+    compare with, the most players in indie games first."""
+    chosen = [
+        gap for gap in gaps
+        if len(gap.games) >= settings["gap_min_games"] and gap.players >= floor
+        and gap.top_share() <= settings["gap_max_top_share"]
+        and gap.indie_share() >= settings["gap_min_indie_share"]
+    ]
+    if comparable:
+        return sorted(chosen, key=lambda gap: (gap.change_ratio() is None,
+                                               -(gap.change_ratio() or 0.0), gap.name))
+    return sorted(chosen, key=lambda gap: (-gap.indie, gap.name))
+
+
+def top_complaints(gap: TagGap) -> list[str]:
+    ranked = sorted(gap.complaints.items(), key=lambda item: (-item[1], item[0]))
+    return [category for category, _ in ranked[:GAP_COMPLAINTS]]
+
+
+def viewer_change(report: genres.GenreReport, name: str, column: str) -> str:
+    row = next((row for row in report.rows if row.name == name), None)
+    if row is None or not report.comparable[column]:
+        return "-"
+    return change(row.audience[column].change_ratio())
+
+
+def gap_note(gap: TagGap, since: str) -> str:
+    players, name = gap.biggest()
+    note = (f"- **{gap.name}**: {len(gap.games)} games share {number(gap.players)} Steam "
+            f"players; the biggest, {name}, has {share(players, gap.players)}. Indie games "
+            f"hold {share(gap.indie, gap.players)}, games first released since {since} hold "
+            f"{share(gap.recent, gap.players)}.")
+    if gap.reviews:
+        note += (f" {share(gap.negative, gap.reviews)} of its {gap.reviews:,} reviews in this "
+                 "period were negative")
+        named = top_complaints(gap)
+        note += f"; the most common complaints: {', '.join(named)}." if named else "."
+    return note
+
+
+def gap_section(
+    gaps: list[TagGap],
+    tag_report: genres.GenreReport,
+    settings: dict[str, Any],
+    floor: float,
+    steam_comparable: bool,
+    since: str,
+) -> list[str]:
+    local = tag_report.local_language
+    lines = [
+        "## Gap for a solo developer (hypothesis)", "",
+        "A hypothesis to check, not a finding. Steam tags where the players are spread over "
+        "several games, and where indie games and recent releases hold a good share: signs "
+        "that a small team can get noticed. Measured in Steam current players (average per "
+        f"snapshot). A tag is listed if at least {settings['gap_min_games']} of its games have "
+        f"players, together at least {number(floor)}, its biggest game holds at most "
+        f"{settings['gap_max_top_share']:.0%} of them and indie games at least "
+        f"{settings['gap_min_indie_share']:.0%}. Indie = the game has the Indie tag on "
+        f"SteamSpy; recent = first released (IGDB) since {since}.", "",
+        "Order: the largest gain in players first; until there is a period to compare with, "
+        "the most players in indie games first.", "",
+    ]
+    chosen = gap_candidates(gaps, settings, floor, steam_comparable)
+    if not chosen:
+        return [*lines, "No Steam tag meets every condition in this period.", ""]
+    with_complaints = any(gap.complaints for gap in chosen)
+    head = ["Tag", "Games", "Players", "Change", "Global viewers", f"{local.upper()} viewers",
+            "Biggest game", "Indie", "Recent", "Negative reviews"]
+    head += ["Complaints"] if with_complaints else []
+    rows = []
+    for gap in chosen[:ROWS]:
+        players, name = gap.biggest()
+        row = [gap.name, str(len(gap.games)), number(gap.players),
+               change(gap.change_ratio()) if steam_comparable else "-",
+               viewer_change(tag_report, gap.name, "global"),
+               viewer_change(tag_report, gap.name, "local"),
+               f"{name} ({share(players, gap.players)})", share(gap.indie, gap.players),
+               share(gap.recent, gap.players), share(gap.negative, gap.reviews)]
+        row += [", ".join(top_complaints(gap)) or "-"] if with_complaints else []
+        rows.append(row)
+    lines += md_table(head, rows)
+    lines += [gap_note(gap, since) for gap in chosen[:GAP_NOTES]]
+    return [*lines, ""]
+
+
+# --- The whole report ----------------------------------------------------------------------
+
+
+def notes_section(days: int, local_language: str) -> list[str]:
+    span = trends.span(days)
+    return [
+        "## How to read this report", "",
+        f"- Averages are per snapshot over the last {span}; a snapshot without the game counts "
+        "as 0 (on Twitch all languages: it was below the top list). \"+\" after a number: a "
+        "page limit was reached, so the real count may be higher.",
+        f"- Global = Twitch, all languages (games in its top list). {local_language.upper()} = "
+        f"Twitch and Kick, every live stream in that language.",
+        "- A game counts in each of its genres and tags, so shares add up to more than 100%.",
+        "- Steam reviews are stored up to a daily limit per game and language (config.toml "
+        "[steam]), newest first: for the busiest games the counts are samples.",
+        "",
+    ]
+
+
+@dataclass(frozen=True)
+class Report:
+    text: str
+    end: datetime  # end of the period (UTC); names the file
+
+
+def build_report(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    days: int = trends.DEFAULT_DAYS,
+    now: datetime | None = None,
+) -> Report | None:
+    """The report, or None if the last `days` days have no snapshots at all."""
+    current, previous = trends.last_periods(days, now)
+    tables = [trends.load_table(conn, config, source, language, current, previous)
+              for source, language in trends.measures(config, trends.SOURCES, None)]
+    if not any(table.snapshots for table in tables):
+        return None
+    settings = report_settings(config)
+    floor = trends.min_average(config)
+    local = complaints.local_language(config)
+    reviews_now = db.review_counts(conn, *current.bounds(), local)
+    reviews_before = db.review_counts(conn, *previous.bounds(), local)
+    names = db.steam_app_names(conn)
+    batch = db.newest_batch(conn, "ended")
+    genre_report = genres.gather(conn, config, "genre", days, now)
+    tag_report = genres.gather(conn, config, "tag", days, now)
+    steam = next(table for table in tables if table.source == "steam")
+    since = (current.end - timedelta(days=round(365.25 * settings["recent_years"]))).date()
+    gaps = tag_gaps(conn, steam, reviews_now, complaint_reviews(conn, batch, local),
+                    since.isoformat())
+
+    year, week, _ = current.end.astimezone().isocalendar()
+    span = trends.span(days)
+    lines = [
+        f"# Oyun Radar: week {year}-W{week:02d}", "",
+        f"Last {span}: {current.local()} (local time), compared with the {span} before "
+        f"({previous.local()}). Written by `radar report`: every number is counted from the "
+        "collected data; the gap section is a hypothesis, not a finding.", "",
+    ]
+    lines += data_section(tables, reviews_now, reviews_before, local, days)
+    lines += games_section(tables, days, floor)
+    lines += ["## Genres", ""]
+    lines += genre_table(genre_report, "global", floor) + genre_table(tag_report, "steam", floor)
+    lines += reviews_section(reviews_now, names, local)
+    lines += complaint_section(conn, batch, names, local, current)
+    lines += gap_section(gaps, tag_report, settings, floor, steam.comparable, since.isoformat())
+    lines += notes_section(days, config["kick"]["language"])
+    return Report("\n".join(lines).rstrip() + "\n", current.end)
+
+
+def write_report(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    days: int = trends.DEFAULT_DAYS,
+    now: datetime | None = None,
+) -> Path | None:
+    """Write this week's report file and return its path (None: nothing to report yet)."""
+    report = build_report(conn, config, days, now)
+    if report is None:
+        print(f"No snapshots in the last {trends.span(days)}: nothing to report yet.")
+        return None
+    path = report_path(config, report.end)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report.text, encoding="utf-8")
+    print(f"Wrote {path}")
+    return path

@@ -4,6 +4,7 @@
 [paths]
 db = "data/radar.db"
 logs = "logs"
+reports = "reports"
 
 [schedule]
 # Twitch, Kick and Steam current players.
@@ -92,6 +93,17 @@ output_usd_per_million = 0.0
 monthly_budget_usd = 0.0
 # A new batch is sent at most this often (`--force` overrides it, the budget still applies).
 min_days_between_runs = 6
+
+[report]
+# `radar report`: the weekly Markdown report (reports/YYYY-Www.md in the home folder).
+# Gap for a solo developer (a hypothesis): a Steam tag is listed if at least gap_min_games of
+# its games have players, its biggest game holds at most gap_max_top_share of the tag's Steam
+# players, and games tagged Indie hold at least gap_min_indie_share. "Recent" games were first
+# released in the last recent_years years.
+gap_min_games = 3
+gap_max_top_share = 0.5
+gap_min_indie_share = 0.2
+recent_years = 2
 
 [non_game_categories]
 # Categories that are stored in raw data but excluded from game analysis (is_game = 0).

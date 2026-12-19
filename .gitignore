@@ -1,9 +1,10 @@
 # Secrets
 .env
 
-# Collected data, logs and generated maps (never committed)
+# Collected data, logs, weekly reports and generated maps (never committed)
 data/
 logs/
+reports/
 graphify-out/
 
 # Python
