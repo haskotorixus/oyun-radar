@@ -27,6 +27,7 @@
   <a href="#-what-it-collects">What it collects</a> •
   <a href="#-how-it-works">How it works</a> •
   <a href="#-quick-start">Quick start</a> •
+  <a href="#-commands">Commands</a> •
   <a href="#-scheduling">Scheduling</a> •
   <a href="#-sources-in-detail">Sources in detail</a> •
   <a href="#%EF%B8%8F-roadmap">Roadmap</a>
@@ -49,8 +50,8 @@ alongside the global picture.
 
 > [!NOTE]
 > **Status:** Phase 1 (collector + SQLite) is built: every source is collected, games are
-> linked across platforms, and Windows Task Scheduler runs it every hour. Phase 2 (analysis and
-> the weekly report) comes next.
+> linked across platforms, Windows Task Scheduler runs it every hour, and one `radar` command
+> sets it up and shows what it found. Phase 2 (analysis and the weekly report) comes next.
 
 ## 📡 What it collects
 
@@ -72,7 +73,7 @@ alongside the global picture.
 
 ```mermaid
 flowchart LR
-    TS(["⏰ Task Scheduler<br/>every hour"]) --> C{{"radar.collect<br/>what is due?"}}
+    TS(["⏰ Task Scheduler<br/>every hour"]) --> C{{"radar collect<br/>what is due?"}}
     C --> TW["Twitch"]
     C --> KI["Kick"]
     C --> IG["IGDB linking"]
@@ -113,16 +114,39 @@ flowchart LR
 ## 🚀 Quick start
 
 **Requirements:** Windows 11 (other systems should work, but scheduling is set up for Windows
-Task Scheduler) and [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if needed.
+Task Scheduler), [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if needed, and
+[Git](https://git-scm.com/), which uv uses to fetch the code.
+
+### Install as a command
+
+```powershell
+uv tool install git+https://github.com/haskotorixus/oyun-radar
+radar setup             # folders, your keys (hidden typing), a key check, the database
+radar collect --force   # every source now, about 25–30 minutes the first time
+radar top               # what is watched and played right now
+```
+
+`radar` is now on your PATH. Update it with `uv tool upgrade oyun-radar` and remove it with
+`uv tool uninstall oyun-radar`; your data stays.
+
+### Or work in a clone
 
 ```powershell
 git clone https://github.com/haskotorixus/oyun-radar.git
 cd oyun-radar
 uv sync
-copy .env.example .env
+uv run radar setup
+uv run radar collect --force
 ```
 
-Fill in `.env` with your own keys:
+In a clone, commands start with `uv run`. (`uv tool install --editable .` gives a `radar`
+command that runs the clone.)
+
+### Keys
+
+`radar setup` asks for these and saves them in `.env`. Typing is hidden, Enter keeps a key that
+is already set, and each pair is checked with one small request. You can also copy
+`.env.example` to `.env` and fill it in.
 
 | Variable | Where to get it |
 |---|---|
@@ -132,26 +156,38 @@ Fill in `.env` with your own keys:
 Steam and SteamSpy need no keys.
 
 > [!CAUTION]
-> `.env` holds your secrets. It is ignored by git and must never be committed.
+> `.env` holds your secrets. `radar setup` never prints them, git ignores the file, and it must
+> never be committed.
 
-Then create the database and collect everything once:
+### Where things live
 
-```powershell
-uv run python -m radar.collect --init-db   # empty tables in data/radar.db (safe to repeat)
-uv run python -m radar.collect --force     # every source now, about 25 minutes the first time
-```
+Settings (`config.toml`), keys (`.env`), the database (`data/radar.db`) and logs (`logs/`) are
+kept in one **home folder**, the first of:
+
+1. the folder in the `RADAR_HOME` environment variable;
+2. the project folder, when `radar` runs from a clone;
+3. `%LOCALAPPDATA%\OyunRadar`, for an installed command.
+
+`radar status` shows which one is used. `radar setup` copies the default `config.toml` into a
+new home folder; edit that copy to change limits, languages and name mappings.
 
 ## 🧰 Commands
 
 | Command | What it does |
 |---|---|
-| `uv run python -m radar.collect` | Runs every source that is **due**. This is what the scheduler calls. |
-| `uv run python -m radar.collect --force` | Runs every source now, due or not. |
-| `uv run python -m radar.collect --source NAME` | Runs one source now and prints its top-10 tables. `NAME` is `twitch`, `kick`, `igdb`, `steam`, `reviews` or `steamspy`. |
-| `uv run python -m radar.collect --source twitch --max-pages 2` | Quick Twitch test: 2 pages of streams per game. |
-| `uv run python -m radar.collect --source reviews --max-apps 15` | Quick review test: the first 15 Steam apps. |
-| `uv run python -m radar.collect --init-db` | Creates the database and its tables. |
-| `uv run pytest` | Runs the tests (no network needed). |
+| `radar setup` | Creates the home folder and the database, asks for the keys and checks them. Safe to repeat. |
+| `radar collect` | Runs every source that is **due**. This is what the scheduler calls. |
+| `radar collect --force` | Runs every source now, due or not. |
+| `radar collect --source NAME` | Runs one source now and prints its top-10 tables. `NAME` is `twitch`, `kick`, `igdb`, `steam`, `reviews` or `steamspy`. |
+| `radar collect --source twitch --max-pages 2` | Quick Twitch test: 2 pages of streams per game. |
+| `radar collect --source reviews --max-apps 15` | Quick review test: the first 15 Steam apps. |
+| `radar status` | For each source: state, last success, when it runs next, last error. Also the database size and the scheduled task's last result. Exit code 1 if a source has a problem. |
+| `radar top [twitch\|kick\|steam] [--lang tr] [-n 20]` | Top games of the newest snapshots, read from the database (no API calls). |
+| `radar schedule on` / `off` | Registers or removes the hourly task (see [Scheduling](#-scheduling)). |
+| `uv run pytest` | Runs the tests, in a clone (no network needed). |
+
+In a clone, put `uv run` before each command. `uv run python -m radar.collect` with the same
+options still works too.
 
 > [!TIP]
 > Test runs with `--max-pages` or `--max-apps` are **not** recorded in the `runs` table, so a
@@ -179,30 +215,42 @@ A full run of every source takes about 25–30 minutes, mostly reviews and Steam
 
 ## ⏰ Scheduling
 
-`run_collect.bat` runs `uv run python -m radar.collect` from the project folder. It calls uv by
-its full path (`%USERPROFILE%\.local\bin\uv.exe`, falling back to `uv` on the PATH), writes the
-console output of the last call to `logs\last_run_console.txt` (for errors that happen before
-logging starts) and passes the exit code on to Task Scheduler.
+In a terminal **started as administrator** (right-click PowerShell or Windows Terminal, "Run as
+administrator"):
 
-The task starts it **every hour**, and `radar.collect` decides what is due, so a call with
+```powershell
+radar schedule on    # in a clone: uv run radar schedule on, from the project folder
+```
+
+This registers the task "Oyun Radar", which starts `run_collect.bat` in the home folder every
+hour:
+
+- In a clone it is the repo's own file. It runs `uv run python -m radar.collect`, calling uv by
+  its full path (`%USERPROFILE%\.local\bin\uv.exe`, falling back to `uv` on the PATH).
+- For an installed command, `radar schedule on` writes one that runs `radar collect` with the
+  installed Python.
+
+Both write the console output of the last call to `logs\last_run_console.txt` (for errors that
+happen before logging starts) and pass the exit code on to Task Scheduler. Without an
+administrator terminal, `radar schedule on` changes nothing and prints the PowerShell below,
+ready to paste into one.
+
+The task starts it **every hour**, and `radar collect` decides what is due, so a call with
 nothing due ends in a few seconds. An hourly call keeps the 4-hour sources 3.5–4.5 hours apart
 even after the computer was off: with a 4-hourly task, a run caught up at 09:00 would make the
 12:00 call too early, leaving a 7-hour gap.
 
-Create the task once, in PowerShell **started as administrator**. Replace the path, and the
-user with `COMPUTERNAME\USERNAME` (see `whoami`):
-
 ```powershell
-$action    = New-ScheduledTaskAction -Execute "C:\path\to\oyun-radar\run_collect.bat"
+$action    = New-ScheduledTaskAction -Execute 'C:\path\to\home\run_collect.bat'
 $trigger   = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 1)
-$principal = New-ScheduledTaskPrincipal -UserId "COMPUTERNAME\USERNAME" -LogonType S4U
+$principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType S4U
 $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName "Oyun Radar" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
+Register-ScheduledTask -TaskName 'Oyun Radar' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
 ```
 
 | Setting | Why |
 |---|---|
-| Every hour, from today's midnight, no end | `radar.collect` decides what actually runs. |
+| Every hour, from today's midnight, no end | `radar collect` decides what actually runs. |
 | `S4U` logon | Runs as you, signed in or not, without storing a password and without opening a window. It has no network credentials, which it does not need: the APIs are public internet addresses. |
 | Start when available | A start missed while the computer was off or asleep runs as soon as possible. |
 | Allow on battery, don't stop on battery | Laptops keep collecting when unplugged. |
@@ -211,12 +259,12 @@ Register-ScheduledTask -TaskName "Oyun Radar" -Action $action -Trigger $trigger 
 `schtasks /Create` is not used: it has no switches for these settings, and a bare user name is
 ambiguous when the computer has the same name.
 
-Check it and remove it:
+Check it, start it, remove it:
 
 ```powershell
-schtasks /Run /TN "Oyun Radar"                     # start it now
-schtasks /Query /TN "Oyun Radar" /V /FO LIST       # "Last Result": 0 = ok, 1 = a source failed
-schtasks /Delete /TN "Oyun Radar" /F               # remove the task
+radar status                      # the task's state and last result, with every source
+schtasks /Run /TN "Oyun Radar"    # start it now
+radar schedule off                # remove the task (administrator terminal); data is kept
 ```
 
 ## 📚 Sources in detail
@@ -227,7 +275,7 @@ schtasks /Delete /TN "Oyun Radar" /F               # remove the task
 <br>
 
 ```powershell
-uv run python -m radar.collect --source twitch
+radar collect --source twitch
 ```
 
 Two measurements are taken and the top 10 games of each are printed, read back from the database:
@@ -255,7 +303,7 @@ Twitch's rate limit.
 <br>
 
 ```powershell
-uv run python -m radar.collect --source kick
+radar collect --source kick
 ```
 
 Every live Turkish stream is read from Kick's public API v2 (`/public/v2/livestreams?language_code=tr`,
@@ -275,7 +323,7 @@ from the database.
 <br>
 
 ```powershell
-uv run python -m radar.collect --source igdb
+radar collect --source igdb
 ```
 
 Links the same game across sources, so that each row of `games` can carry a Twitch id, a Kick
@@ -312,7 +360,7 @@ still stored.
 <br>
 
 ```powershell
-uv run python -m radar.collect --source steam
+radar collect --source steam
 ```
 
 Reads the current player count of every game that has a Steam app id
@@ -335,8 +383,8 @@ take about two minutes.
 <br>
 
 ```powershell
-uv run python -m radar.collect --source reviews
-uv run python -m radar.collect --source reviews --max-apps 15   # quick test
+radar collect --source reviews
+radar collect --source reviews --max-apps 15   # quick test
 ```
 
 Stores new reviews of the same Steam apps, once per language in `review_languages`
@@ -361,7 +409,7 @@ buyer, 100 per request; the older `appreviews` endpoint is deprecated). No key i
 <br>
 
 ```powershell
-uv run python -m radar.collect --source steamspy
+radar collect --source steamspy
 ```
 
 Stores SteamSpy's estimates for the same Steam apps (`api.php?request=appdetails`, no key): the
@@ -377,7 +425,7 @@ with their votes (JSON, most votes first). It prints the top 10 games by estimat
 
 ## 🗄️ Database
 
-Everything lives in one SQLite file, `data/radar.db`.
+Everything lives in one SQLite file, `data/radar.db` in the home folder.
 
 | Table | One row per |
 |---|---|
@@ -402,6 +450,7 @@ Everything lives in one SQLite file, `data/radar.db`.
 - [x] SteamSpy owners, price and tags
 - [x] One command for every due source, `runs` table and logs
 - [x] Windows Task Scheduler
+- [x] One `radar` command: setup, collect, status, top, schedule
 
 **Phase 2: analysis and weekly report**
 
