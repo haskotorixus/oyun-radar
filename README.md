@@ -1,102 +1,230 @@
-# Oyun Radar
+<p align="center">
+  <img src="assets/banner.svg" alt="Oyun Radar: which games are rising on Twitch, Kick and Steam, with a focus on Turkey" width="100%">
+</p>
 
-A personal research tool that collects data from Twitch, Kick and Steam every day and stores it in a
-local SQLite database. The long-term goal is a weekly report on which game genres are rising, what
-players complain about, and where a solo developer could find a gap. There is a special focus on
-Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/packaged_with-uv-DE5FE9?style=for-the-badge" alt="uv">
+  <img src="https://img.shields.io/badge/storage-SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite">
+  <img src="https://img.shields.io/badge/runs_on-Windows_11-0078D4?style=for-the-badge" alt="Windows 11">
+  <img src="https://img.shields.io/badge/license-MIT-22C55E?style=for-the-badge" alt="MIT license">
+</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Twitch-Helix_API-9146FF?style=flat-square&logo=twitch&logoColor=white" alt="Twitch">
+  <img src="https://img.shields.io/badge/Kick-public_API_v2-53FC18?style=flat-square&logo=kick&logoColor=black" alt="Kick">
+  <img src="https://img.shields.io/badge/Steam-Web_API-1B2838?style=flat-square&logo=steam&logoColor=white" alt="Steam">
+  <img src="https://img.shields.io/badge/IGDB-game_database-9147FF?style=flat-square" alt="IGDB">
+  <img src="https://img.shields.io/badge/SteamSpy-estimates-F59E0B?style=flat-square" alt="SteamSpy">
+  <img src="https://img.shields.io/badge/data-official_APIs_only-10B981?style=flat-square" alt="Official APIs only">
+</p>
 
-> **Status:** Phase 1 (collector + SQLite), step 9 of 9: every collector works (Twitch, Kick,
-> Steam players, Steam reviews, SteamSpy), games are linked across the platforms, one command
-> runs every source that is due, and Windows Task Scheduler starts it every hour.
+<p align="center">
+  <b>A personal research tool that watches Twitch, Kick and Steam every few hours<br>
+  and builds a local history of what people play, watch and say about games.</b>
+</p>
 
-## Only official APIs are used
+<p align="center">
+  <a href="#-what-it-collects">What it collects</a> •
+  <a href="#-how-it-works">How it works</a> •
+  <a href="#-quick-start">Quick start</a> •
+  <a href="#-scheduling">Scheduling</a> •
+  <a href="#-sources-in-detail">Sources in detail</a> •
+  <a href="#%EF%B8%8F-roadmap">Roadmap</a>
+</p>
 
-All data comes from official, documented APIs. No website scraping and no private or internal
-endpoints.
+---
 
-## Data sources
+## 🎯 Why
+
+The long-term goal is a weekly report that answers three questions:
+
+| | Question |
+|---|---|
+| 📈 | Which game genres are **rising**? |
+| 😤 | What do players **complain** about? |
+| 🧩 | Where is a **gap** a solo developer could fill? |
+
+There is a special focus on **Turkey** 🇹🇷 (Turkish-language streams and Turkish Steam reviews),
+alongside the global picture.
+
+> [!NOTE]
+> **Status:** Phase 1 (collector + SQLite) is built: every source is collected, games are
+> linked across platforms, and Windows Task Scheduler runs it every hour. Phase 2 (analysis and
+> the weekly report) comes next.
+
+## 📡 What it collects
 
 | Source | What is collected | How often |
 |---|---|---|
-| Twitch (Helix API) | Top games, viewers and channels per game (all languages and Turkish) | Every 4 hours |
-| Kick (public API v2) | Every Turkish live stream, grouped by category: viewers and channels | Every 4 hours |
-| IGDB | Mapping from Twitch games to Steam app IDs (Kick categories are linked to Twitch games by name) | Every 4 hours, after Twitch and Kick |
-| Steam Web API | Current player counts | Every 4 hours |
-| Steam reviews (Web API) | New reviews (all languages and Turkish) | Daily |
-| SteamSpy | Estimated owners, price, tags | Weekly |
+| 🟣 **Twitch** (Helix API) | Top 100 games with viewers and channels, all languages; **every** Turkish live stream, grouped by game | every 4 h |
+| 🟢 **Kick** (public API v2) | **Every** Turkish live stream, grouped by category | every 4 h |
+| 🔗 **IGDB** | Links Twitch games to Steam app ids; Kick categories are matched to Twitch games by name | every 4 h |
+| 🔵 **Steam** (Web API) | Current player count of every linked game | every 4 h |
+| 💬 **Steam reviews** (Web API) | New reviews, all languages and Turkish, with vote and playtime | daily |
+| 🟠 **SteamSpy** | Estimated owners, price and user tags | weekly |
 
-Intervals and limits can be changed in `config.toml`.
+> [!IMPORTANT]
+> **Only official APIs are used.** All data comes from official, documented APIs: no website
+> scraping and no private or internal endpoints. Collected data, including review texts, stays
+> in the local database and is never committed to this repository.
 
-## Requirements
+## 🧭 How it works
 
-- Windows 11 (other systems should work, but scheduling is set up for Windows Task Scheduler)
-- [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 automatically if needed)
+```mermaid
+flowchart LR
+    TS(["⏰ Task Scheduler<br/>every hour"]) --> C{{"radar.collect<br/>what is due?"}}
+    C --> TW["Twitch"]
+    C --> KI["Kick"]
+    C --> IG["IGDB linking"]
+    C --> SP["Steam players"]
+    C --> RV["Steam reviews"]
+    C --> SS["SteamSpy"]
+    TW --> DB[("SQLite<br/>data/radar.db")]
+    KI --> DB
+    IG --> DB
+    SP --> DB
+    RV --> DB
+    SS --> DB
+    C -.-> LOG["runs table<br/>+ logs/"]
 
-## Setup
+    classDef twitch fill:#9146FF,stroke:#9146FF,color:#fff
+    classDef kick fill:#53FC18,stroke:#53FC18,color:#000
+    classDef igdb fill:#EC4899,stroke:#EC4899,color:#fff
+    classDef steam fill:#1B2838,stroke:#66C0F4,color:#fff
+    classDef spy fill:#F59E0B,stroke:#F59E0B,color:#000
+    classDef core fill:#0EA5E9,stroke:#0EA5E9,color:#fff
+    classDef store fill:#10B981,stroke:#10B981,color:#fff
+    class TW twitch
+    class KI kick
+    class IG igdb
+    class SP,RV steam
+    class SS spy
+    class TS,C core
+    class DB,LOG store
+```
+
+- Sources run in this order: Twitch → Kick → IGDB linking (so new Kick categories get linked) →
+  Steam players (so newly found Steam apps are measured) → Steam reviews → SteamSpy.
+- **Each source is independent.** If one fails (after up to 3 retries for 429 and 5xx), the
+  error is logged and recorded, nothing of that source is written, and the next one still runs.
+- **One transaction per source:** a source's data is saved completely or not at all.
+- All times are stored in UTC as ISO 8601.
+
+## 🚀 Quick start
+
+**Requirements:** Windows 11 (other systems should work, but scheduling is set up for Windows
+Task Scheduler) and [uv](https://docs.astral.sh/uv/), which installs Python 3.12 if needed.
 
 ```powershell
-git clone <this repository>
+git clone https://github.com/haskotorixus/oyun-radar.git
 cd oyun-radar
 uv sync
 copy .env.example .env
 ```
 
-Then fill in `.env`:
+Fill in `.env` with your own keys:
 
-- `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`: create an application in the
-  [Twitch developer console](https://dev.twitch.tv/console). The same credentials are used for IGDB.
-- `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET`: create an application in Kick's developer settings.
+| Variable | Where to get it |
+|---|---|
+| `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | Create an application in the [Twitch developer console](https://dev.twitch.tv/console). IGDB uses the same credentials. |
+| `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET` | Create an application in Kick's developer settings. |
 
-Steam and SteamSpy do not need keys. `.env` is ignored by git and must never be committed.
+Steam and SteamSpy need no keys.
 
-## Usage
+> [!CAUTION]
+> `.env` holds your secrets. It is ignored by git and must never be committed.
 
-Create the database with empty tables (safe to run more than once):
-
-```powershell
-uv run python -m radar.collect --init-db
-```
-
-The database is written to `data/radar.db`. Collected data, including review texts, is never
-committed to this repository.
-
-### Collecting everything that is due
+Then create the database and collect everything once:
 
 ```powershell
-uv run python -m radar.collect           # every source that is due
-uv run python -m radar.collect --force   # every source now, due or not
+uv run python -m radar.collect --init-db   # empty tables in data/radar.db (safe to repeat)
+uv run python -m radar.collect --force     # every source now, about 25 minutes the first time
 ```
 
-This is the command the scheduler runs. Sources run in this order: Twitch, Kick, IGDB linking
-(so new Kick categories get linked), Steam players (so newly found Steam apps are measured),
-Steam reviews, SteamSpy.
+## 🧰 Commands
 
-- **Due or not:** each call looks at the `runs` table. A source is due when its last
-  successful run started at least its interval ago (`[schedule]` in `config.toml`: 4 hours for
-  Twitch, Kick, IGDB and Steam players, 24 hours for reviews, 7 days for SteamSpy), minus
-  `grace_minutes` (30). The grace keeps a source from skipping a turn when the scheduler fires a
-  little early, or when the source started late in the previous call because the sources
-  before it took long. A source that is not due is recorded as `skipped`. A failed run does
-  not count: a source whose scheduled run failed stays due, and runs again at the next call.
-- **Errors:** each source runs on its own. If one fails (after the retries for 429 and 5xx),
-  the error is logged and recorded in `runs`, nothing of that source is written, and the next
-  source still runs. The exit code is 1 if any source failed, so Task Scheduler shows it.
-- **`runs` table:** one row per source per call, with start and end time (UTC), status
-  (`ok`, `error`, `skipped`), rows written and the error message. A run that was killed halfway
-  stays as `error` with "did not finish".
-- **Logs:** written to the console and to `logs/collect-YYYY-MM-DD.log`, with the full
-  traceback of any error, and a summary table at the end.
+| Command | What it does |
+|---|---|
+| `uv run python -m radar.collect` | Runs every source that is **due**. This is what the scheduler calls. |
+| `uv run python -m radar.collect --force` | Runs every source now, due or not. |
+| `uv run python -m radar.collect --source NAME` | Runs one source now and prints its top-10 tables. `NAME` is `twitch`, `kick`, `igdb`, `steam`, `reviews` or `steamspy`. |
+| `uv run python -m radar.collect --source twitch --max-pages 2` | Quick Twitch test: 2 pages of streams per game. |
+| `uv run python -m radar.collect --source reviews --max-apps 15` | Quick review test: the first 15 Steam apps. |
+| `uv run python -m radar.collect --init-db` | Creates the database and its tables. |
+| `uv run pytest` | Runs the tests (no network needed). |
 
-A full run of every source takes about 25 minutes, mostly reviews and SteamSpy; a normal
+> [!TIP]
+> Test runs with `--max-pages` or `--max-apps` are **not** recorded in the `runs` table, so a
+> short test never delays the next real run.
+
+### When is a source due?
+
+Each call looks at the `runs` table. A source is due when its last **successful** run started at
+least its interval ago (`[schedule]` in `config.toml`: 4 hours for Twitch, Kick, IGDB and Steam
+players, 24 hours for reviews, 7 days for SteamSpy), minus `grace_minutes` (30).
+
+- The grace keeps a source from skipping a turn when the scheduler fires a little early, or when
+  the source started late in the previous call because the sources before it took long.
+- A source that is not due is recorded as `skipped`.
+- A failed run does not count: a source whose scheduled run failed stays due and runs again at
+  the next call.
+- Every call writes one row per source to `runs` (start and end time, status `ok` / `error` /
+  `skipped`, rows written, error message). A run that was killed halfway stays as `error` with
+  "did not finish".
+- Logs go to the console and to `logs/collect-YYYY-MM-DD.log`, with the full traceback of any
+  error and a summary table at the end. The exit code is 1 if any source failed.
+
+A full run of every source takes about 25–30 minutes, mostly reviews and SteamSpy; a normal
 4-hourly call (Twitch, Kick, IGDB, Steam players) takes about 5 minutes.
 
-### One source at a time
+## ⏰ Scheduling
 
-`--source NAME` runs one source now, due or not, records it in `runs`, and prints its top-10
-tables. `--max-pages` and `--max-apps` (below) make a test run: it is **not** recorded in
-`runs`, so a short test does not delay the next real run.
+`run_collect.bat` runs `uv run python -m radar.collect` from the project folder. It calls uv by
+its full path (`%USERPROFILE%\.local\bin\uv.exe`, falling back to `uv` on the PATH), writes the
+console output of the last call to `logs\last_run_console.txt` (for errors that happen before
+logging starts) and passes the exit code on to Task Scheduler.
 
-### Twitch
+The task starts it **every hour**, and `radar.collect` decides what is due, so a call with
+nothing due ends in a few seconds. An hourly call keeps the 4-hour sources 3.5–4.5 hours apart
+even after the computer was off: with a 4-hourly task, a run caught up at 09:00 would make the
+12:00 call too early, leaving a 7-hour gap.
+
+Create the task once, in PowerShell **started as administrator**. Replace the path, and the
+user with `COMPUTERNAME\USERNAME` (see `whoami`):
+
+```powershell
+$action    = New-ScheduledTaskAction -Execute "C:\path\to\oyun-radar\run_collect.bat"
+$trigger   = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 1)
+$principal = New-ScheduledTaskPrincipal -UserId "COMPUTERNAME\USERNAME" -LogonType S4U
+$settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName "Oyun Radar" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
+```
+
+| Setting | Why |
+|---|---|
+| Every hour, from today's midnight, no end | `radar.collect` decides what actually runs. |
+| `S4U` logon | Runs as you, signed in or not, without storing a password and without opening a window. It has no network credentials, which it does not need: the APIs are public internet addresses. |
+| Start when available | A start missed while the computer was off or asleep runs as soon as possible. |
+| Allow on battery, don't stop on battery | Laptops keep collecting when unplugged. |
+| 2-hour limit, one copy at a time | A stuck run is stopped, and runs never overlap. |
+
+`schtasks /Create` is not used: it has no switches for these settings, and a bare user name is
+ambiguous when the computer has the same name.
+
+Check it and remove it:
+
+```powershell
+schtasks /Run /TN "Oyun Radar"                     # start it now
+schtasks /Query /TN "Oyun Radar" /V /FO LIST       # "Last Result": 0 = ok, 1 = a source failed
+schtasks /Delete /TN "Oyun Radar" /F               # remove the task
+```
+
+## 📚 Sources in detail
+
+<details>
+<summary><b>🟣 Twitch</b>: top games in all languages, every Turkish stream</summary>
+
+<br>
 
 ```powershell
 uv run python -m radar.collect --source twitch
@@ -119,24 +247,32 @@ whole scan for `tr`. Categories such as Just Chatting are stored but marked `is_
 in `config.toml`). A run with `--max-pages 2` takes under two minutes and stays well inside
 Twitch's rate limit.
 
-### Kick
+</details>
+
+<details>
+<summary><b>🟢 Kick</b>: every Turkish stream, grouped by category</summary>
+
+<br>
 
 ```powershell
 uv run python -m radar.collect --source kick
 ```
 
 Every live Turkish stream is read from Kick's public API v2 (`/public/v2/livestreams?language_code=tr`,
-up to 1000 streams per request, following `next_cursor`) and grouped by category. About 2,300
-streams today, so a run needs 3–4 requests and a few seconds. It prints the top 10 games, read
-back from the database.
+up to 1000 streams per request, following `next_cursor`) and grouped by category. About 2,000
+streams, so a run needs 2–4 requests and a few seconds. It prints the top 10 games, read back
+from the database.
 
 - Kick publishes no rate limit; requests are kept at least `request_interval_seconds` apart.
 - `max_pages` in `config.toml` is a safety limit. If it is ever reached, the rows are marked
   `channels_capped = 1`: the counts are then lower bounds.
-- Kick categories are stored in `games` with their `kick_category_id`; the next step links them
-  to Twitch games.
 
-### Linking games (IGDB)
+</details>
+
+<details>
+<summary><b>🔗 Linking games (IGDB)</b>: one row per game across Twitch, Kick and Steam</summary>
+
+<br>
 
 ```powershell
 uv run python -m radar.collect --source igdb
@@ -168,7 +304,12 @@ Kick sometimes has two categories for one game (e.g. "Minecraft" and "Minecraft:
 A game row holds one Kick category, so the second one stays a separate row; its measurements are
 still stored.
 
-### Steam players
+</details>
+
+<details>
+<summary><b>🔵 Steam players</b>: current player count of every linked game</summary>
+
+<br>
 
 ```powershell
 uv run python -m radar.collect --source steam
@@ -176,8 +317,8 @@ uv run python -m radar.collect --source steam
 
 Reads the current player count of every game that has a Steam app id
 (`ISteamUserStats/GetNumberOfCurrentPlayers`, no key needed), one request per app, and prints
-the top 10. About 270 apps today; with `players_request_interval_seconds` (0.2 s) between
-requests a run takes under two minutes.
+the top 10. With `players_request_interval_seconds` (0.2 s) between requests, a few hundred apps
+take about two minutes.
 
 - `[steam_extra_apps]` in `config.toml` adds more apps of the same game (GTA V has a Legacy and
   an Enhanced app). Each app gets its own rows in `steam_snapshots`.
@@ -186,7 +327,12 @@ requests a run takes under two minutes.
 - Other errors (after retries) stop the run and nothing is written, so a snapshot is never
   half full.
 
-### Steam reviews
+</details>
+
+<details>
+<summary><b>💬 Steam reviews</b>: new reviews, all languages and Turkish</summary>
+
+<br>
 
 ```powershell
 uv run python -m radar.collect --source reviews
@@ -203,12 +349,16 @@ buyer, 100 per request; the older `appreviews` endpoint is deprecated). No key i
 - "Earlier run" matters: the Turkish pass does not stop at a Turkish review that the `all` pass
   found a moment before. A review found by both passes is stored once (`recommendationid` is
   the primary key), so running twice in a row stores nothing new.
-- Requests are kept `reviews_request_interval_seconds` (1 s) apart. A full run with about 270
-  apps takes roughly 10–12 minutes. Any error (after retries) stops the run and nothing is
-  written.
+- Requests are kept `reviews_request_interval_seconds` (1 s) apart. A full run takes 10–20
+  minutes. Any error (after retries) stops the run and nothing is written.
 - Review texts are stored only in the local database and never committed.
 
-### SteamSpy
+</details>
+
+<details>
+<summary><b>🟠 SteamSpy</b>: owners range, price and tags</summary>
+
+<br>
 
 ```powershell
 uv run python -m radar.collect --source steamspy
@@ -218,60 +368,48 @@ Stores SteamSpy's estimates for the same Steam apps (`api.php?request=appdetails
 owners range (e.g. "1,000,000 .. 2,000,000"), the current US price in cents and the user tags
 with their votes (JSON, most votes first). It prints the top 10 games by estimated owners.
 
-- SteamSpy allows one request per second and refreshes its data once a day; the run is meant
-  to be weekly. With about 270 apps it takes several minutes.
+- SteamSpy allows one request per second and refreshes its data once a day; the run is weekly
+  and takes several minutes.
 - Rows are keyed by UTC date: a second run on the same day replaces that day's rows.
 - Apps SteamSpy does not know, and apps whose data the developer hid, are skipped and logged.
 
-## Scheduling (Windows Task Scheduler)
+</details>
 
-`run_collect.bat` runs `uv run python -m radar.collect` from the project folder. It calls uv by
-its full path (`%USERPROFILE%\.local\bin\uv.exe`, falling back to `uv` on the PATH), writes the
-console output of the last call to `logs\last_run_console.txt` (for errors that happen before
-logging starts) and passes the exit code on to Task Scheduler.
+## 🗄️ Database
 
-The task starts it **every hour**; `radar.collect` decides what is due, so a call with nothing
-due ends in a few seconds. An hourly call keeps the 4-hour sources 3.5–4.5 hours apart even
-after the computer was off: with a 4-hourly task, a run caught up at 09:00 would make the 12:00
-call too early, leaving a 7-hour gap.
+Everything lives in one SQLite file, `data/radar.db`.
 
-Create the task once, in PowerShell **started as administrator**. Replace the path, and the
-user with `COMPUTERNAME\USERNAME` (see `whoami`):
+| Table | One row per |
+|---|---|
+| `games` | game or category: name, Twitch id, Kick category id, IGDB id, Steam app id, `is_game`, first seen |
+| `twitch_snapshots` | game per measurement and language (`all` / `tr`): viewers, channels, rank, pages read |
+| `kick_snapshots` | category per measurement: viewers, channels, rank, `channels_capped` |
+| `steam_snapshots` | Steam app per measurement: current players |
+| `steamspy` | Steam app per day: owners range, price, tags (JSON) |
+| `reviews` | Steam review: time, language, thumbs up or down, playtime, text |
+| `runs` | source per call: start, end, status, rows written, error |
 
-```powershell
-$action    = New-ScheduledTaskAction -Execute "C:\path\to\oyun-radar\run_collect.bat"
-$trigger   = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 1)
-$principal = New-ScheduledTaskPrincipal -UserId "COMPUTERNAME\USERNAME" -LogonType S4U
-$settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName "Oyun Radar" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
-```
+## 🛣️ Roadmap
 
-- The trigger repeats every hour from today's midnight, with no end.
-- `S4U` runs the task as you, whether you are signed in or not, without storing a password
-  and without opening a window. It has no network credentials, which it does not need: the
-  APIs are public internet addresses.
-- The settings: run as soon as possible after a missed start (the computer was off or asleep),
-  run on battery and keep running when the power cable is pulled, stop after 2 hours, and
-  never start a second copy while one is still running.
-- Why not `schtasks /Create`: it has no switches for these settings, and a bare user name is
-  ambiguous when the computer has the same name.
+**Phase 1: collector + SQLite**
 
-Check it:
+- [x] Project scaffold, config and database schema
+- [x] Twitch: all languages and every Turkish stream
+- [x] Kick: every Turkish stream
+- [x] Linking: Kick → Twitch by name, Twitch → Steam via IGDB
+- [x] Steam current players
+- [x] Steam reviews, no duplicates
+- [x] SteamSpy owners, price and tags
+- [x] One command for every due source, `runs` table and logs
+- [x] Windows Task Scheduler
 
-```powershell
-schtasks /Run /TN "Oyun Radar"                     # start it now
-schtasks /Query /TN "Oyun Radar" /V /FO LIST       # "Last Result": 0 = ok, 1 = a source failed
-```
+**Phase 2: analysis and weekly report**
 
-The `runs` table and `logs/collect-YYYY-MM-DD.log` show what each call did. Remove the task
-with `schtasks /Delete /TN "Oyun Radar" /F`.
+- [ ] Rising genres and games over time
+- [ ] What players complain about, from reviews
+- [ ] Gaps a solo developer could fill
+- [ ] Weekly report
 
-## Tests
-
-```powershell
-uv run pytest
-```
-
-## License
+## 📄 License
 
 [MIT](LICENSE)
