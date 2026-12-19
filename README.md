@@ -5,9 +5,9 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 8 of 9: every collector works (Twitch, Kick,
-> Steam players, Steam reviews, SteamSpy), games are linked across the platforms, and one
-> command runs every source that is due. Windows Task Scheduler setup follows.
+> **Status:** Phase 1 (collector + SQLite), step 9 of 9: every collector works (Twitch, Kick,
+> Steam players, Steam reviews, SteamSpy), games are linked across the platforms, one command
+> runs every source that is due, and Windows Task Scheduler starts it every hour.
 
 ## Only official APIs are used
 
@@ -222,6 +222,49 @@ with their votes (JSON, most votes first). It prints the top 10 games by estimat
   to be weekly. With about 270 apps it takes several minutes.
 - Rows are keyed by UTC date: a second run on the same day replaces that day's rows.
 - Apps SteamSpy does not know, and apps whose data the developer hid, are skipped and logged.
+
+## Scheduling (Windows Task Scheduler)
+
+`run_collect.bat` runs `uv run python -m radar.collect` from the project folder. It calls uv by
+its full path (`%USERPROFILE%\.local\bin\uv.exe`, falling back to `uv` on the PATH), writes the
+console output of the last call to `logs\last_run_console.txt` (for errors that happen before
+logging starts) and passes the exit code on to Task Scheduler.
+
+The task starts it **every hour**; `radar.collect` decides what is due, so a call with nothing
+due ends in a few seconds. An hourly call keeps the 4-hour sources 3.5–4.5 hours apart even
+after the computer was off: with a 4-hourly task, a run caught up at 09:00 would make the 12:00
+call too early, leaving a 7-hour gap.
+
+Create the task once, in PowerShell **started as administrator**. Replace the path, and the
+user with `COMPUTERNAME\USERNAME` (see `whoami`):
+
+```powershell
+$action    = New-ScheduledTaskAction -Execute "C:\path\to\oyun-radar\run_collect.bat"
+$trigger   = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Hours 1)
+$principal = New-ScheduledTaskPrincipal -UserId "COMPUTERNAME\USERNAME" -LogonType S4U
+$settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName "Oyun Radar" -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
+```
+
+- The trigger repeats every hour from today's midnight, with no end.
+- `S4U` runs the task as you, whether you are signed in or not, without storing a password
+  and without opening a window. It has no network credentials, which it does not need: the
+  APIs are public internet addresses.
+- The settings: run as soon as possible after a missed start (the computer was off or asleep),
+  run on battery and keep running when the power cable is pulled, stop after 2 hours, and
+  never start a second copy while one is still running.
+- Why not `schtasks /Create`: it has no switches for these settings, and a bare user name is
+  ambiguous when the computer has the same name.
+
+Check it:
+
+```powershell
+schtasks /Run /TN "Oyun Radar"                     # start it now
+schtasks /Query /TN "Oyun Radar" /V /FO LIST       # "Last Result": 0 = ok, 1 = a source failed
+```
+
+The `runs` table and `logs/collect-YYYY-MM-DD.log` show what each call did. Remove the task
+with `schtasks /Delete /TN "Oyun Radar" /F`.
 
 ## Tests
 
