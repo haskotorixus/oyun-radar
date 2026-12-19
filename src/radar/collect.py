@@ -1,4 +1,4 @@
-"""Main program: `uv run python -m radar.collect`.
+"""Main program: `radar collect`, or `uv run python -m radar.collect` from the cloned repo.
 
 Without options it runs every source that is due, in this order:
 
@@ -242,12 +242,12 @@ def log_summary(outcomes: list[Outcome]) -> None:
 # --- Program -------------------------------------------------------------------------------
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        prog="radar.collect",
-        description="Collect game data from Twitch, Kick and Steam into SQLite. "
-        "Without options, runs every source that is due.",
-    )
+DESCRIPTION = ("Collect game data from Twitch, Kick and Steam into SQLite. "
+               "Without options, runs every source that is due.")
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """The options of this program; `radar collect` (cli.py) uses the same ones."""
     parser.add_argument("--init-db", action="store_true",
                         help="create the database and its tables, then stop")
     parser.add_argument("--force", action="store_true",
@@ -260,13 +260,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-apps", type=positive_int, metavar="N",
                         help="with --source reviews: only the first N Steam apps "
                         "(a test run, not recorded in runs)")
-    args = parser.parse_args(argv)
+
+
+def check_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Stop with a usage error for option combinations that make no sense."""
     if args.max_pages is not None and args.source != "twitch":
         parser.error("--max-pages needs --source twitch")
     if args.max_apps is not None and args.source != "reviews":
         parser.error("--max-apps needs --source reviews")
     if args.force and args.source:
         parser.error("use either --force or --source")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="radar.collect", description=DESCRIPTION)
+    add_arguments(parser)
+    args = parser.parse_args(argv)
+    check_arguments(parser, args)
     return args
 
 
@@ -304,11 +314,19 @@ def open_database(config: dict[str, Any]) -> sqlite3.Connection:
     return conn
 
 
-def main(argv: list[str] | None = None) -> int:
-    # A game name the console cannot show becomes "?" instead of crashing the program.
+def replace_unprintable_output() -> None:
+    """A game name the console cannot show becomes "?" instead of crashing the program."""
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    args = parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    replace_unprintable_output()
+    return run(parse_args(argv))
+
+
+def run(args: argparse.Namespace) -> int:
+    """Run with parsed options; returns the exit code (1 if any source failed)."""
     config = load_config()
     setup_logging(home_path(config["paths"]["logs"]))
 

@@ -115,6 +115,24 @@ def list_tables(conn: sqlite3.Connection) -> list[str]:
     return [name for (name,) in rows]
 
 
+SNAPSHOT_TABLES = ("twitch_snapshots", "kick_snapshots", "steam_snapshots")
+
+
+def latest_snapshot_time(
+    conn: sqlite3.Connection, table: str, language: str | None = None
+) -> str | None:
+    """collected_at of the newest measurement in a snapshot table (in one language), or None."""
+    if table not in SNAPSHOT_TABLES:  # the table name goes into the SQL text, so allow only these
+        raise ValueError(f"not a snapshot table: {table}")
+    if language is None:
+        row = conn.execute(f"SELECT MAX(collected_at) FROM {table}").fetchone()
+    else:
+        row = conn.execute(
+            f"SELECT MAX(collected_at) FROM {table} WHERE language = ?", (language,)
+        ).fetchone()
+    return row[0]
+
+
 def utc_now() -> str:
     """Current UTC time as ISO 8601 text with whole seconds, e.g. 2026-12-18T09:00:00+00:00."""
     return datetime.now(UTC).replace(microsecond=0).isoformat()

@@ -1,18 +1,25 @@
-"""Console tables printed after a manual `--source` run, read back from the database.
+"""Console tables, read back from the database. They only print; they change nothing.
 
-One show_<source>(conn, config, result) function per source; `result` is what that source's
-collect() returned. They only print; they change nothing.
+- show_<source>(conn, config, result): after a manual `--source` run; `result` is what that
+  source's collect() returned.
+- show_latest(conn, config, ...): `radar top`, the newest Twitch, Kick and Steam snapshots.
 """
 
 import json
 import sqlite3
+from datetime import datetime
 from typing import Any
 
 from radar import db
 from radar.sources import igdb, kick, steam, steamspy, twitch
 
-# How many rows each table shows.
+# How many rows each table shows (unless a limit is given).
 TOP_N = 10
+
+
+def local_time(stored: str) -> str:
+    """A UTC time from the database as local time, e.g. 2026-12-19 19:43."""
+    return datetime.fromisoformat(stored).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 # --- Twitch --------------------------------------------------------------------------------
@@ -28,6 +35,10 @@ def show_twitch(conn: sqlite3.Connection, config: dict[str, Any], result: twitch
             print_twitch_top(conn, result.collected_at, language, result.max_pages)
         else:
             print_twitch_top(conn, result.collected_at, language, result.max_scan_pages)
+    print_twitch_notes()
+
+
+def print_twitch_notes() -> None:
     print(
         "\n+ = page limit reached: the real viewer and channel counts may be higher."
         "\n* = not in Twitch's global top list; found by the single-language scan."
@@ -35,13 +46,14 @@ def show_twitch(conn: sqlite3.Connection, config: dict[str, Any], result: twitch
 
 
 def print_twitch_top(
-    conn: sqlite3.Connection, collected_at: str, language: str, page_limit: int
+    conn: sqlite3.Connection, collected_at: str, language: str, page_limit: int,
+    limit: int = TOP_N,
 ) -> None:
     """Print the top games of one snapshot."""
     shown: list[db.TwitchRankingRow] = []
     left_out: list[db.TwitchRankingRow] = []  # non-games ranked above the last game shown
     for row in db.twitch_snapshot_ranking(conn, collected_at, language):
-        if len(shown) == TOP_N:
+        if len(shown) == limit:
             break
         (shown if row.is_game else left_out).append(row)
 
@@ -49,7 +61,7 @@ def print_twitch_top(
         label = "all languages, per game"
     else:
         label = f"language={language}, all live streams"
-    print(f"\nTop {TOP_N} games on Twitch ({label})")
+    print(f"\nTop {limit} games on Twitch ({label})")
     print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}  Pages")
     for row in shown:
         limit_mark = "+" if row.pages_fetched >= page_limit else " "
@@ -72,14 +84,21 @@ def show_kick(conn: sqlite3.Connection, config: dict[str, Any], result: kick.Col
         f"(language={result.language}) in {result.categories} categories, "
         f"{result.rows_written} rows written, {result.requests_sent} requests"
     )
+    print_kick_top(conn, result.collected_at, result.language)
+
+
+def print_kick_top(
+    conn: sqlite3.Connection, collected_at: str, language: str, limit: int = TOP_N
+) -> None:
+    """Print the top games of one snapshot."""
     shown: list[db.KickRankingRow] = []
     left_out: list[db.KickRankingRow] = []  # non-games ranked above the last game shown
-    for row in db.kick_snapshot_ranking(conn, result.collected_at, result.language):
-        if len(shown) == TOP_N:
+    for row in db.kick_snapshot_ranking(conn, collected_at, language):
+        if len(shown) == limit:
             break
         (shown if row.is_game else left_out).append(row)
 
-    print(f"\nTop {TOP_N} games on Kick (language={result.language}, all live streams)")
+    print(f"\nTop {limit} games on Kick (language={language}, all live streams)")
     print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}")
     for row in shown:
         mark = "+" if row.channels_capped else " "
@@ -87,7 +106,7 @@ def show_kick(conn: sqlite3.Connection, config: dict[str, Any], result: kick.Col
     if left_out:
         names = ", ".join(row.name for row in left_out)
         print(f"      Non-game categories not listed: {names}")
-    if result.truncated:
+    if any(row.channels_capped for row in shown):
         print("\n+ = page limit reached: the real viewer and channel counts are higher.")
 
 
@@ -154,16 +173,22 @@ def show_steam(conn: sqlite3.Connection, config: dict[str, Any], result: steam.C
     if result.missing:
         print(f"  no player count from Steam for {len(result.missing)} app ids: "
               f"{', '.join(map(str, result.missing))}")
+    print_steam_top(conn, config, result.collected_at)
 
+
+def print_steam_top(
+    conn: sqlite3.Connection, config: dict[str, Any], collected_at: str, limit: int = TOP_N
+) -> None:
+    """Print the top games of one snapshot."""
     # Extra apps from config.toml have no games row: name them after their game.
     extra_names = {
         int(appid): f"{name} (extra app)"
         for name, ids in config.get("steam_extra_apps", {}).items()
         for appid in ids
     }
-    print(f"\nTop {TOP_N} games on Steam (current players)")
+    print(f"\nTop {limit} games on Steam (current players)")
     print(f"{'#':>4}  {'Game':<40} {'Players':>10} {'App id':>10}")
-    for row in db.steam_snapshot_ranking(conn, result.collected_at, TOP_N):
+    for row in db.steam_snapshot_ranking(conn, collected_at, limit):
         name = row.name or extra_names.get(row.steam_appid, "?")
         print(f"{row.rank:>4}  {name[:40]:<40} {row.current_players:>10,} {row.steam_appid:>10}")
 
@@ -229,3 +254,55 @@ def show_steamspy(conn: sqlite3.Connection, config: dict[str, Any], result: stea
             price = "free" if row.price == 0 else f"${row.price / 100:.2f}"
         tags = ", ".join(list(json.loads(row.tags))[:3])
         print(f"{name[:34]:<34} {row.owners_range:>28} {price:>8}  {tags}")
+
+
+# --- Latest snapshots (radar top) ----------------------------------------------------------
+
+TOP_SOURCES = ("twitch", "kick", "steam")
+
+
+def show_latest(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    sources: tuple[str, ...] = TOP_SOURCES,
+    language: str | None = None,
+    limit: int = TOP_N,
+) -> int:
+    """Print the top games of the newest snapshot of each source (Twitch and Kick: in each
+    configured language, or only in `language`). Returns how many tables were printed."""
+    printed = 0
+    if "twitch" in sources:
+        twitch_printed = 0
+        for lang in [language] if language else config["twitch"]["languages"]:
+            collected_at = db.latest_snapshot_time(conn, "twitch_snapshots", lang)
+            if collected_at is None:
+                print(f"\nNo Twitch snapshot (language={lang}) in the database yet.")
+                continue
+            if lang == twitch.ALL_LANGUAGES:
+                page_limit = config["twitch"]["max_stream_pages_per_game"]
+            else:
+                page_limit = config["twitch"]["max_pages_per_language_scan"]
+            print(f"\nTwitch snapshot {local_time(collected_at)} (local time)")
+            print_twitch_top(conn, collected_at, lang, page_limit, limit)
+            twitch_printed += 1
+        if twitch_printed:
+            print_twitch_notes()
+        printed += twitch_printed
+    if "kick" in sources:
+        lang = language or config["kick"]["language"]
+        collected_at = db.latest_snapshot_time(conn, "kick_snapshots", lang)
+        if collected_at is None:
+            print(f"\nNo Kick snapshot (language={lang}) in the database yet.")
+        else:
+            print(f"\nKick snapshot {local_time(collected_at)} (local time)")
+            print_kick_top(conn, collected_at, lang, limit)
+            printed += 1
+    if "steam" in sources:
+        collected_at = db.latest_snapshot_time(conn, "steam_snapshots")
+        if collected_at is None:
+            print("\nNo Steam snapshot in the database yet.")
+        else:
+            print(f"\nSteam snapshot {local_time(collected_at)} (local time)")
+            print_steam_top(conn, config, collected_at, limit)
+            printed += 1
+    return printed
