@@ -131,6 +131,10 @@ def show_igdb(conn: sqlite3.Connection, config: dict[str, Any], result: igdb.Col
         + (f"; {result.several_steam_apps} list several Steam apps (lowest id taken)"
            if result.several_steam_apps else "")
     )
+    if result.igdb_from_steam:
+        print(f"Steam -> IGDB: {result.igdb_from_steam} games got an IGDB id by their Steam app id")
+    print(f"IGDB details: {result.details_checked} games read (genres, themes, modes, "
+          f"perspectives), {result.details_with_genres} of them with a genre")
     print(f"Requests: {result.requests_sent}")
 
     summary = db.link_summary(conn)

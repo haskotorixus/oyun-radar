@@ -16,6 +16,13 @@ One run:
    remaining app id is taken (usually the original release).
 4. Manual Steam app ids from [steam_appid_overrides] in config.toml are applied last; they
    win over IGDB.
+5. Steam -> IGDB: games with a Steam app id but no IGDB id (Twitch sends none for
+   Counter-Strike and Dota 2) get one from IGDB's external games, asked by Steam app id. If
+   several IGDB games list the app, the lowest id is taken.
+6. Details: genres, themes, game modes, player perspectives and the first release date of each
+   game with an IGDB id (POST https://api.igdb.com/v4/games, names expanded inline, e.g.
+   `genres.name`). A game is read again after [igdb] details_refresh_days, so new games get
+   theirs in the next run and the rest about once a week.
 
 IGDB uses the Twitch Client ID and app token. All changes are written in one transaction.
 """
@@ -28,6 +35,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -45,6 +53,19 @@ STEAM_SOURCE_ID = 1
 # that list several Steam apps.
 IGDB_GAMES_PER_QUERY = 100
 IGDB_RESULT_LIMIT = 500
+# One result per game, so a details query can ask for as many games as IGDB returns.
+IGDB_DETAILS_PER_QUERY = IGDB_RESULT_LIMIT
+# IGDB allows 4 requests per second.
+IGDB_REQUEST_INTERVAL_SECONDS = 0.3
+# Used when config.toml has no [igdb] section (a copy made before it existed).
+DEFAULT_DETAILS_REFRESH_DAYS = 7
+# IGDB field -> trait kind stored in igdb_traits.
+DETAIL_FIELDS = {
+    "genres": "genre",
+    "themes": "theme",
+    "game_modes": "mode",
+    "player_perspectives": "perspective",
+}
 # Steam apps that are not the game itself, by the name IGDB gives them.
 PRE_RELEASE_APP = re.compile(r"\b(demo|beta|alpha|playtest|test)\b", re.IGNORECASE)
 
@@ -234,6 +255,25 @@ def fetch_steam_appids(client: TwitchClient, igdb_ids: list[int]) -> SteamLookup
     )
 
 
+def fetch_igdb_ids_by_steam(client: TwitchClient, steam_appids: list[int]) -> dict[int, int]:
+    """IGDB game id of each Steam app IGDB knows (the lowest, if several list the same app)."""
+    found: dict[int, set[int]] = defaultdict(set)
+    for start in range(0, len(steam_appids), IGDB_GAMES_PER_QUERY):
+        batch = steam_appids[start : start + IGDB_GAMES_PER_QUERY]
+        uids = ",".join(f'"{appid}"' for appid in batch)  # uid is text in IGDB
+        query = (
+            f"fields game,uid; "
+            f"where uid = ({uids}) "
+            f"& external_game_source = {STEAM_SOURCE_ID}; "
+            f"limit {IGDB_RESULT_LIMIT};"
+        )
+        for item in client.igdb("external_games", query):
+            uid = str(item.get("uid") or "")
+            if uid.isdigit() and isinstance(item.get("game"), int):
+                found[int(uid)].add(item["game"])
+    return {appid: min(games) for appid, games in found.items()}
+
+
 def apply_steam_overrides(conn: sqlite3.Connection, overrides: dict[str, int]) -> int:
     """Set Steam app ids from config.toml by game name. Returns rows changed."""
     by_name = {normalize_name(name): int(appid) for name, appid in overrides.items()}
@@ -244,6 +284,44 @@ def apply_steam_overrides(conn: sqlite3.Connection, overrides: dict[str, int]) -
             log.info("Steam app id from config.toml: %s -> %d", game.name, appid)
             changed += 1
     return changed
+
+
+# --- Details: genres, themes, modes, perspectives ------------------------------------------
+
+
+def parse_details(item: dict[str, Any]) -> db.IgdbDetails:
+    """One result of the games endpoint, e.g. {"id": 1, "genres": [{"id": 12, "name": "..."}]}."""
+    traits = [
+        (kind, entry["name"])
+        for field_name, kind in DETAIL_FIELDS.items()
+        for entry in item.get(field_name) or []
+        if isinstance(entry, dict) and entry.get("name")
+    ]
+    released = item.get("first_release_date")
+    first_release = (
+        datetime.fromtimestamp(released, UTC).date().isoformat()
+        if isinstance(released, int) else None
+    )
+    return db.IgdbDetails(item["id"], first_release, traits)
+
+
+def fetch_details(
+    client: TwitchClient, igdb_ids: list[int], sleep: Callable[[float], None] = time.sleep
+) -> list[db.IgdbDetails]:
+    """Genres, themes, game modes, perspectives and release dates of the given IGDB games."""
+    fields = ",".join(f"{name}.name" for name in DETAIL_FIELDS)
+    found: list[db.IgdbDetails] = []
+    for start in range(0, len(igdb_ids), IGDB_DETAILS_PER_QUERY):
+        if start:
+            sleep(IGDB_REQUEST_INTERVAL_SECONDS)
+        batch = igdb_ids[start : start + IGDB_DETAILS_PER_QUERY]
+        query = (
+            f"fields {fields},first_release_date; "
+            f"where id = ({','.join(str(i) for i in batch)}); "
+            f"limit {IGDB_RESULT_LIMIT};"
+        )
+        found += [parse_details(item) for item in client.igdb("games", query)]
+    return found
 
 
 # --- One run ---------------------------------------------------------------------------------
@@ -260,6 +338,9 @@ class CollectResult:
     steam_from_igdb: int
     steam_from_overrides: int
     several_steam_apps: int
+    igdb_from_steam: int  # games that got their IGDB id through their Steam app id
+    details_checked: int  # games whose genres etc. were read in this run
+    details_with_genres: int  # of those, games IGDB gives at least one genre
     requests_sent: int
 
 
@@ -276,6 +357,9 @@ def collect(
     non_games = {name.casefold() for name in non_game_names}
     manual_matches = config.get("manual_matches", {})
     overrides = config.get("steam_appid_overrides", {})
+    refresh_days = config.get("igdb", {}).get("details_refresh_days", DEFAULT_DETAILS_REFRESH_DAYS)
+    fresh_since = (datetime.now(UTC) - timedelta(days=refresh_days)).isoformat()
+    details_fresh = db.igdb_ids_checked_since(conn, fresh_since)
     # Plan with is_game as config.toml says now; the table is updated in the transaction below.
     games = [replace(g, is_game=g.name.casefold() not in non_games) for g in db.all_games(conn)]
     kick_only = [g for g in games if g.kick_category_id is not None and g.twitch_game_id is None]
@@ -298,6 +382,22 @@ def collect(
         steam = (
             fetch_steam_appids(client, sorted(igdb_ids)) if igdb_ids else SteamLookup({}, {})
         )
+        # Steam -> IGDB for games without an IGDB id (a Steam app id from config.toml counts).
+        override_by_name = {normalize_name(name): int(appid) for name, appid in overrides.items()}
+        steam_without_igdb = {
+            g.steam_appid or override_by_name.get(normalize_name(g.name))
+            for g in games if g.is_game and g.igdb_id is None
+        } - {None}
+        igdb_by_steam = (
+            fetch_igdb_ids_by_steam(client, sorted(steam_without_igdb))
+            if steam_without_igdb else {}
+        )
+        # Details: every game with an IGDB id, unless read within details_refresh_days.
+        detail_ids = {g.igdb_id for g in games if g.is_game and g.igdb_id}
+        detail_ids |= {g.igdb_id for g in adopted if g.igdb_id}
+        detail_ids |= set(igdb_by_steam.values())
+        detail_ids = sorted(detail_ids - details_fresh)
+        details = fetch_details(client, detail_ids, sleep) if detail_ids else []
     finally:
         if own_http_client:
             http_client.close()
@@ -307,6 +407,8 @@ def collect(
         is_game_changed = db.refresh_is_game(conn, non_game_names)
         from_igdb = db.set_steam_appids_by_igdb(conn, steam.steam_by_igdb)
         from_overrides = apply_steam_overrides(conn, overrides)
+        igdb_from_steam = db.set_igdb_ids_by_steam(conn, igdb_by_steam)
+        db.save_igdb_details(conn, detail_ids, details, db.utc_now())
 
     linked = Counter(link.how for link in plan.links)
     log.info(
@@ -330,6 +432,13 @@ def collect(
         "Steam: %d IGDB games checked, %d app ids from IGDB, %d from config.toml",
         len(igdb_ids), from_igdb, from_overrides,
     )
+    if igdb_from_steam:
+        log.info("IGDB ids found by Steam app id: %d games", igdb_from_steam)
+    with_genres = sum(any(kind == "genre" for kind, _ in d.traits) for d in details)
+    log.info(
+        "Details: %d games read from IGDB (%d answered, %d with a genre)",
+        len(detail_ids), len(details), with_genres,
+    )
 
     return CollectResult(
         is_game_changed=is_game_changed,
@@ -341,5 +450,8 @@ def collect(
         steam_from_igdb=from_igdb,
         steam_from_overrides=from_overrides,
         several_steam_apps=len(steam.several_apps),
+        igdb_from_steam=igdb_from_steam,
+        details_checked=len(detail_ids),
+        details_with_genres=with_genres,
         requests_sent=client.requests_sent,
     )

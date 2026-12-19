@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: igdb_games and igdb_traits
 
 # Snapshot tables are not linked to `games` with foreign keys on purpose: raw data must be
 # writable before name/ID matching (IGDB step) has run. Composite primary keys stop the same
@@ -64,6 +64,21 @@ CREATE TABLE IF NOT EXISTS steamspy (
     price        INTEGER,           -- in cents
     tags         TEXT,              -- JSON object: tag -> votes
     PRIMARY KEY (collected_on, steam_appid)
+);
+
+-- IGDB details of games that have an IGDB id (games.igdb_id).
+CREATE TABLE IF NOT EXISTS igdb_games (
+    igdb_id       INTEGER PRIMARY KEY,
+    first_release TEXT,             -- YYYY-MM-DD (UTC); NULL when IGDB has no date
+    checked_at    TEXT    NOT NULL  -- when IGDB was last asked
+);
+
+-- Genres, themes, game modes and player perspectives, one row each.
+CREATE TABLE IF NOT EXISTS igdb_traits (
+    igdb_id INTEGER NOT NULL,
+    kind    TEXT    NOT NULL CHECK (kind IN ('genre', 'theme', 'mode', 'perspective')),
+    name    TEXT    NOT NULL,
+    PRIMARY KEY (igdb_id, kind, name)
 );
 
 CREATE TABLE IF NOT EXISTS reviews (
@@ -503,6 +518,17 @@ def set_steam_appids_by_igdb(conn: sqlite3.Connection, steam_by_igdb: dict[int, 
     return changed
 
 
+def set_igdb_ids_by_steam(conn: sqlite3.Connection, igdb_by_steam: dict[int, int]) -> int:
+    """Fill igdb_id for games with these Steam app ids (never overwrites). Returns rows changed."""
+    changed = 0
+    for steam_appid, igdb_id in igdb_by_steam.items():
+        changed += conn.execute(
+            "UPDATE games SET igdb_id = ? WHERE steam_appid = ? AND igdb_id IS NULL",
+            (igdb_id, steam_appid),
+        ).rowcount
+    return changed
+
+
 def set_steam_appid(conn: sqlite3.Connection, game_row_id: int, steam_appid: int) -> int:
     """Set one game's steam_appid (used for manual overrides). Returns rows changed."""
     return conn.execute(
@@ -815,3 +841,71 @@ def steam_period_totals(conn: sqlite3.Connection, start: str, end: str) -> list[
     ).fetchall()
     return [PeriodTotal(str(appid), name, players, 0, seen, 0, False)
             for appid, name, players, seen in rows]
+
+
+# --- IGDB details (genres and the like) ----------------------------------------------------
+
+TRAIT_KINDS = ("genre", "theme", "mode", "perspective")
+
+
+@dataclass(frozen=True)
+class IgdbDetails:
+    igdb_id: int
+    first_release: str | None  # YYYY-MM-DD (UTC)
+    traits: list[tuple[str, str]]  # (kind, name), kind one of TRAIT_KINDS
+
+
+def igdb_ids_checked_since(conn: sqlite3.Connection, since: str) -> set[int]:
+    """IGDB ids whose details were read at or after `since`."""
+    rows = conn.execute("SELECT igdb_id FROM igdb_games WHERE checked_at >= ?", (since,))
+    return {igdb_id for (igdb_id,) in rows}
+
+
+def save_igdb_details(
+    conn: sqlite3.Connection, asked: list[int], found: list[IgdbDetails], checked_at: str
+) -> int:
+    """Replace the details of every IGDB id in `asked`. An id IGDB did not answer for is
+    stored without traits, so it is not asked again before the next refresh.
+    Returns the number of trait rows written."""
+    by_id = {details.igdb_id: details for details in found}
+    written = 0
+    for igdb_id in asked:
+        details = by_id.get(igdb_id)
+        conn.execute(
+            "INSERT OR REPLACE INTO igdb_games (igdb_id, first_release, checked_at) "
+            "VALUES (?, ?, ?)",
+            (igdb_id, details.first_release if details else None, checked_at),
+        )
+        conn.execute("DELETE FROM igdb_traits WHERE igdb_id = ?", (igdb_id,))
+        if details:
+            conn.executemany(
+                "INSERT OR IGNORE INTO igdb_traits (igdb_id, kind, name) VALUES (?, ?, ?)",
+                [(igdb_id, kind, name) for kind, name in details.traits],
+            )
+            written += len(set(details.traits))
+    return written
+
+
+def igdb_traits(conn: sqlite3.Connection, kind: str) -> dict[int, list[str]]:
+    """IGDB id -> names of one kind of trait (e.g. "genre"), sorted."""
+    rows = conn.execute(
+        "SELECT igdb_id, name FROM igdb_traits WHERE kind = ? ORDER BY igdb_id, name", (kind,)
+    )
+    result: dict[int, list[str]] = {}
+    for igdb_id, name in rows:
+        result.setdefault(igdb_id, []).append(name)
+    return result
+
+
+def latest_steam_tags(conn: sqlite3.Connection) -> dict[int, str]:
+    """Steam app id -> SteamSpy tags (JSON text, tag -> votes) from its newest SteamSpy row."""
+    rows = conn.execute(
+        """
+        SELECT s.steam_appid, s.tags
+        FROM steamspy AS s
+        JOIN (SELECT steam_appid, MAX(collected_on) AS newest FROM steamspy GROUP BY steam_appid)
+             AS n ON n.steam_appid = s.steam_appid AND n.newest = s.collected_on
+        WHERE s.tags IS NOT NULL
+        """
+    )
+    return dict(rows)

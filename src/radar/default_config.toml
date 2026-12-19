@@ -54,6 +54,11 @@ review_languages = ["all", "turkish"]
 # Reviews: anonymous calls share a rate limit Steam does not publish; stay well below it.
 reviews_request_interval_seconds = 1.0
 
+[igdb]
+# Genres, themes, game modes and perspectives of each game are read again after this many
+# days (new games get theirs in the next run).
+details_refresh_days = 7
+
 [steamspy]
 request_interval_seconds = 1.0
 

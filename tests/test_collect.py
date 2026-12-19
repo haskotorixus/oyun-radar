@@ -197,6 +197,7 @@ def test_igdb_changes_counts_every_kind_of_change():
     result = igdb.CollectResult(
         is_game_changed=2, kick_categories_checked=10, linked=Counter(name=3, manual=1),
         unmatched=[], conflicts=[], igdb_ids_checked=5, steam_from_igdb=4,
-        steam_from_overrides=1, several_steam_apps=0, requests_sent=3,
+        steam_from_overrides=1, several_steam_apps=0, igdb_from_steam=2, details_checked=6,
+        details_with_genres=5, requests_sent=3,
     )
-    assert collect.igdb_changes(result) == 11
+    assert collect.igdb_changes(result) == 19

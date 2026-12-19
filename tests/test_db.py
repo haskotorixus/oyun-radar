@@ -6,6 +6,8 @@ from radar import db
 
 EXPECTED_TABLES = [
     "games",
+    "igdb_games",
+    "igdb_traits",
     "kick_snapshots",
     "reviews",
     "runs",

@@ -79,9 +79,11 @@ def steamspy_interval(config: dict[str, Any]) -> timedelta:
 
 
 def igdb_changes(result: igdb.CollectResult) -> int:
-    """Rows of `games` that changed: links, is_game updates and Steam app ids."""
+    """Rows changed: links, is_game updates, Steam app ids and IGDB ids in `games`, and games
+    whose IGDB details (igdb_games) were stored."""
     return (sum(result.linked.values()) + result.is_game_changed
-            + result.steam_from_igdb + result.steam_from_overrides)
+            + result.steam_from_igdb + result.steam_from_overrides + result.igdb_from_steam
+            + result.details_checked)
 
 
 SOURCES: tuple[Source, ...] = (

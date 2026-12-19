@@ -22,15 +22,20 @@ LATE = "2026-12-18T09:00:00+00:00"
 
 class FakeApis:
     """Stands in for Twitch (token, /helix/games, /helix/search/categories) and IGDB
-    (/v4/external_games)."""
+    (/v4/external_games, /v4/games)."""
 
-    def __init__(self, twitch_games=(), steam_apps=None, search_only=()):
+    def __init__(self, twitch_games=(), steam_apps=None, search_only=(), details=None,
+                 igdb_by_steam=None):
         # Categories /helix/games knows (by id or exact title, ignoring case).
         self.twitch_games = list(twitch_games)
         # Categories only search finds by title (their id still works on /helix/games).
         self.search_only = list(search_only)
         # IGDB game id -> Steam apps, each a uid or a (uid, name) pair.
         self.steam_apps = steam_apps or {}
+        # IGDB game id -> fields of /v4/games (e.g. {"genres": [{"id": 12, "name": "RPG"}]}).
+        self.details = details or {}
+        # Steam app id (text) -> IGDB game ids listing it, for queries by uid.
+        self.igdb_by_steam = igdb_by_steam or {}
         self.igdb_status = 200
         self.requests = []
 
@@ -59,12 +64,24 @@ class FakeApis:
             if self.igdb_status != 200:
                 return httpx.Response(self.igdb_status)
             body = request.content.decode()
+            by_uid = re.search(r'where uid = \(([\d",]+)\)', body)
+            if by_uid:
+                uids = by_uid.group(1).replace('"', "").split(",")
+                data = [{"id": 0, "game": game, "uid": uid}
+                        for uid in uids for game in self.igdb_by_steam.get(uid, [])]
+                return httpx.Response(200, json=data)
             ids = re.search(r"where game = \(([\d,]+)\)", body).group(1).split(",")
             data = []
             for game in ids:
                 for n, app in enumerate(self.steam_apps.get(int(game), [])):
                     uid, name = (app, "") if isinstance(app, str) else app
                     data.append({"id": n, "game": int(game), "uid": uid, "name": name})
+            return httpx.Response(200, json=data)
+        if request.url.host == "api.igdb.com" and request.url.path == "/v4/games":
+            if self.igdb_status != 200:
+                return httpx.Response(self.igdb_status)
+            ids = re.search(r"where id = \(([\d,]+)\)", request.content.decode()).group(1)
+            data = [{"id": int(i), **self.details.get(int(i), {})} for i in ids.split(",")]
             return httpx.Response(200, json=data)
         return httpx.Response(404)
 
@@ -284,12 +301,20 @@ def seed(conn):
         )
 
 
+RPG = {"id": 12, "name": "Role-playing (RPG)"}
+MMO = {"id": 5, "name": "Massively Multiplayer Online (MMO)"}
+
+
 def fake_world():
     return FakeApis(
         twitch_games=[{"id": "1753787976", "name": "ROB RUN", "igdb_id": "416015"}],
         search_only=[{"id": "2", "name": "RESIDENT EVIL 7 biohazard", "igdb_id": "19686"}],
         steam_apps={1020: ["271590", "3240220"], 3119: ["550900"], 416015: ["3300000"],
                     19686: ["418370"]},
+        details={3119: {"genres": [RPG], "game_modes": [MMO],
+                        "themes": [{"id": 17, "name": "Fantasy"}],
+                        "first_release_date": 1083110400}},  # 2004-04-28
+        igdb_by_steam={"730": [242408]},  # Counter-Strike 2
     )
 
 
@@ -311,6 +336,7 @@ def test_collect_links_games_and_fills_steam_app_ids(conn):
     assert result.steam_from_igdb == 4
     assert result.steam_from_overrides == 1
     assert result.several_steam_apps == 1
+    assert result.igdb_from_steam == 1  # Counter-Strike
     searched = [r.url.params["query"] for r in fake.requests_to("/helix/search/categories")]
     assert searched == ["Made Up Game", "Resident Evil 7: Biohazard"]  # not "News"
 
@@ -319,7 +345,8 @@ def test_collect_links_games_and_fills_steam_app_ids(conn):
         "first_seen FROM games ORDER BY name"
     ).fetchall()
     assert rows == [
-        ("Counter-Strike", "32399", None, None, 730, 1, LATE),  # from config.toml
+        # Steam app id from config.toml; IGDB id then found by that Steam app id.
+        ("Counter-Strike", "32399", None, 242408, 730, 1, LATE),
         ("Fortnite", "33214", None, 1905, None, 1, LATE),  # IGDB lists no Steam release
         ("Grand Theft Auto V", "32982", 8, 1020, 271590, 1, EARLY),  # merged, earlier first_seen
         ("Just Chatting", "509658", 15, None, None, 0, LATE),  # non-games are linked too
@@ -352,6 +379,61 @@ def test_second_run_changes_nothing(conn):
     # Only Fortnite still needs a Steam lookup.
     (query,) = [r.content.decode() for r in fake.requests_to("/v4/external_games")]
     assert "where game = (1905)" in query
+    # Details were read in the first run and are not stale yet.
+    assert fake.requests_to("/v4/games") == []
+    assert result.details_checked == 0
+
+
+def test_collect_reads_the_details_of_every_game_with_an_igdb_id(conn):
+    seed(conn)
+    fake = fake_world()
+    result = run_collect(conn, fake)
+
+    # GTA V, Metin2, Fortnite, ROB RUN and RE7 (found for Kick rows), Counter-Strike (by Steam).
+    assert result.details_checked == 6
+    assert result.details_with_genres == 1
+    (query,) = [r.content.decode() for r in fake.requests_to("/v4/games")]
+    assert "genres.name" in query and "player_perspectives.name" in query
+    assert "where id = (1020,1905,3119,19686,242408,416015)" in query
+    assert db.igdb_traits(conn, "genre") == {3119: ["Role-playing (RPG)"]}
+    assert db.igdb_traits(conn, "mode") == {3119: ["Massively Multiplayer Online (MMO)"]}
+    rows = conn.execute("SELECT igdb_id, first_release FROM igdb_games ORDER BY igdb_id")
+    assert rows.fetchall() == [
+        (1020, None), (1905, None), (3119, "2004-04-28"), (19686, None), (242408, None),
+        (416015, None),
+    ]
+
+
+def test_stale_details_are_read_again(conn):
+    seed(conn)
+    run_collect(conn, fake_world())
+    with conn:
+        conn.execute("UPDATE igdb_games SET checked_at = '2026-01-01T00:00:00+00:00' "
+                     "WHERE igdb_id = 3119")
+    fake = fake_world()
+    fake.details[3119]["genres"] = [{"id": 31, "name": "Adventure"}]
+    result = run_collect(conn, fake)
+    assert result.details_checked == 1
+    assert db.igdb_traits(conn, "genre") == {3119: ["Adventure"]}  # replaced, not added
+
+
+def test_steam_to_igdb_takes_the_lowest_igdb_id():
+    fake = FakeApis(igdb_by_steam={"730": [242408, 1490], "570": [2963]})
+    result = igdb.fetch_igdb_ids_by_steam(make_client(fake), [570, 730, 999])
+    assert result == {570: 2963, 730: 1490}
+    (query,) = [r.content.decode() for r in fake.requests_to("/v4/external_games")]
+    assert 'where uid = ("570","730","999") & external_game_source = 1' in query
+
+
+def test_details_ask_500_games_at_a_time():
+    fake = FakeApis(details={7: {"genres": [RPG]}})
+    pauses = []
+    found = igdb.fetch_details(make_client(fake), list(range(1, 701)), sleep=pauses.append)
+    assert len(found) == 700
+    assert [len(re.search(r"where id = \(([\d,]+)\)", r.content.decode()).group(1).split(","))
+            for r in fake.requests_to("/v4/games")] == [500, 200]
+    assert pauses == [igdb.IGDB_REQUEST_INTERVAL_SECONDS]
+    assert found[6].traits == [("genre", "Role-playing (RPG)")]
 
 
 def test_link_summary_counts(conn):
