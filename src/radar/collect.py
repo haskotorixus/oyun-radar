@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from radar import db, show
-from radar.config import load_config, project_path
+from radar.config import home_path, load_config
 from radar.sources import igdb, kick, steam, steamspy, twitch
 
 log = logging.getLogger("radar.collect")
@@ -299,7 +299,7 @@ def setup_logging(log_dir: Path) -> Path:
 
 def open_database(config: dict[str, Any]) -> sqlite3.Connection:
     """Open data/radar.db and make sure all tables exist."""
-    conn = db.connect(project_path(config["paths"]["db"]))
+    conn = db.connect(home_path(config["paths"]["db"]))
     db.init_db(conn)
     return conn
 
@@ -310,13 +310,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(errors="replace")
     args = parse_args(argv)
     config = load_config()
-    setup_logging(project_path(config["paths"]["logs"]))
+    setup_logging(home_path(config["paths"]["logs"]))
 
     conn = open_database(config)
     try:
         if args.init_db:
             tables = db.list_tables(conn)
-            print(f"Database ready: {project_path(config['paths']['db'])}")
+            print(f"Database ready: {home_path(config['paths']['db'])}")
             print(f"Tables ({len(tables)}): {', '.join(tables)}")
             return 0
 

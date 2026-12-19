@@ -1,0 +1,136 @@
+# Oyun Radar settings.
+# Paths are relative to the home folder (the project folder when run from the cloned repo).
+
+[paths]
+db = "data/radar.db"
+logs = "logs"
+
+[schedule]
+# Twitch, Kick and Steam current players.
+live_interval_hours = 4
+# Steam reviews.
+reviews_interval_hours = 24
+# SteamSpy owners, price and tags.
+steamspy_interval_days = 7
+# A source counts as due this much before its interval is over, so it does not skip a whole
+# turn when the scheduler fires a little early, or when it started late in the previous call
+# (SteamSpy runs after the reviews and can start ~20 minutes into a call).
+grace_minutes = 30
+
+[http]
+timeout_seconds = 20
+# Retries on 429 and 5xx responses, with growing waits between attempts.
+max_retries = 3
+
+[twitch]
+# How many games from /helix/games/top to follow.
+top_games = 100
+# "all" = no language filter: each top game is measured on its own (see the next setting).
+# Any other code ("tr"): every live stream in that language is read and grouped by game, so
+# games popular in that language are found even outside the global top list.
+languages = ["all", "tr"]
+# "all": pages of /helix/streams (100 streams each) to sum per game.
+max_stream_pages_per_game = 5
+# Single language: safety limit on pages for the whole scan (about 400 Turkish streams today,
+# i.e. 4-5 pages).
+max_pages_per_language_scan = 30
+
+[kick]
+# Official public API v2: every live stream in this language is read and grouped by category.
+language = "tr"
+# Safety limit on pages (up to 1000 streams each). About 2,300 Turkish streams today = 3 pages.
+max_pages = 20
+# Kick publishes no rate limit; keep at least this many seconds between requests.
+request_interval_seconds = 1.0
+
+[steam]
+# Current players: one request per Steam app. Steam publishes no rate limit for this call,
+# so requests are kept at least this far apart.
+players_request_interval_seconds = 0.2
+# Upper limit of new reviews stored per game per day, for each review language.
+reviews_per_game_per_day = 100
+# Steam API language codes; "all" = every language.
+review_languages = ["all", "turkish"]
+# Reviews: anonymous calls share a rate limit Steam does not publish; stay well below it.
+reviews_request_interval_seconds = 1.0
+
+[steamspy]
+request_interval_seconds = 1.0
+
+[non_game_categories]
+# Categories that are stored in raw data but excluded from game analysis (is_game = 0).
+# Matched by name, not by ID.
+names = [
+    "Just Chatting",
+    "IRL",
+    "Music",
+    "Art",
+    "ASMR",
+    "Talk Shows & Podcasts",
+    "Sports",
+    "Travel & Outdoors",
+    "Food & Drink",
+    "Pools, Hot Tubs, and Beaches",
+    "Pools, Hot Tubs & Bikinis",
+    "Software and Game Development",
+    "Science & Technology",
+    "Makers & Crafting",
+    "Special Events",
+    "Fitness & Health",
+    "Politics",
+    "Animals, Aquariums, and Zoos",
+    "Beauty & Body Art",
+    "Co-working & Studying",
+    "Crypto",
+    "Slots",
+    "Slots & Casino",
+    "Virtual Casino",
+    "Always On",
+    "DJs",
+    # Kick-only names of the same kind.
+    "Crypto & Trading",
+    "Digital Art",
+    "Music Stations",
+    "Live Music",
+    "News",
+    "Game Development",
+    "KICK Bounties",
+    # Catch-alls for assorted games; cannot be linked to one Steam game.
+    "Games + Demos",
+    "Retro",
+    "Retro Games",
+    "Indie Games",
+    "Board Games",
+]
+
+[manual_matches]
+# Kick category name -> Twitch game name, for names that do not match automatically.
+# Names are compared without case, accents, punctuation or spaces ("Metin 2" = "Metin2"),
+# so only real differences need an entry here.
+"Grand Theft Auto V (GTA)" = "Grand Theft Auto V"
+"Grand Theft Auto VI (GTA)" = "Grand Theft Auto VI"
+"Counter-Strike 2" = "Counter-Strike"
+"Rise Online" = "Rise Online World"
+"Black Desert Online" = "Black Desert"
+"Farming Simulator 2025" = "Farming Simulator 25"
+"Minecraft: Java Edition" = "Minecraft"
+"Tom Clancy's Rainbow Six Siege X" = "Rainbow Six Siege"
+"Age of Empires II: Definitive Edition (AoE2)" = "Age of Empires II"
+"World War Z" = "World War Z: Aftermath"
+"Half-Life 2" = "HλLF-LIFE²"
+# Not mapped on purpose: "Resident Evil 4 Remake" and "Resident Evil 2 (2019)". Twitch has
+# several categories with those titles, so the right one cannot be told by name.
+
+[steam_appid_overrides]
+# Game name -> Steam app id. Used when the IGDB entry has no Steam link, or links the wrong
+# app; these win over IGDB.
+"Counter-Strike" = 730  # Twitch's category for Counter-Strike 2 has no IGDB id
+"Dota 2" = 570  # no IGDB id on Twitch
+"Euro Truck Simulator 2" = 227300  # no IGDB id on Twitch
+"Age of Empires II" = 813780  # Definitive Edition; no IGDB id on Twitch
+"Ready or Not" = 1144200  # IGDB's other app (840820) does not exist on Steam
+
+[steam_extra_apps]
+# Game name -> more Steam app ids of the same game whose players are measured too. Each app
+# gets its own rows in steam_snapshots; add them up per game when analysing.
+"Grand Theft Auto V" = [3240220]  # Enhanced; the game row holds Legacy (271590)

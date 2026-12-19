@@ -1,5 +1,5 @@
 # Oyun Radar settings.
-# Paths are relative to the project folder. All times are stored in UTC.
+# Paths are relative to the home folder (the project folder when run from the cloned repo).
 
 [paths]
 db = "data/radar.db"
