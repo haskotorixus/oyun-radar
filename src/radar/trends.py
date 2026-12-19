@@ -48,6 +48,7 @@ def last_periods(days: int, now: datetime | None = None) -> tuple[Period, Period
 
 @dataclass(frozen=True)
 class GameTrend:
+    key: str  # twitch_game_id, kick_category_id or (Steam) the game's main app id, as text
     name: str
     average: float  # average audience per snapshot in this period
     previous: float | None  # the same in the previous period; None if it has no snapshots
@@ -94,6 +95,7 @@ def compare(
         if previous_snapshots:
             previous = last.audience / previous_snapshots if last else 0.0
         games.append(GameTrend(
+            key=key,
             name=(this or last).name or f"app {key}",
             average=this.audience / snapshots if this else 0.0,
             previous=previous,
@@ -105,18 +107,21 @@ def compare(
 
 
 def steam_by_game(totals: list[db.PeriodTotal], config: dict[str, Any]) -> list[db.PeriodTotal]:
-    """Add the extra Steam apps from config.toml to their game, so a game is one row."""
+    """Add the extra Steam apps from config.toml to their game, so a game is one row. The row
+    keeps the app id of the game's own app (the one in `games`)."""
     owner = {
         str(appid): name
         for name, ids in config.get("steam_extra_apps", {}).items()
         for appid in ids
     }
+    # Own apps first, so an extra app always finds its game's row already there.
+    ordered = sorted(totals, key=lambda total: total.name is None)
     by_game: dict[str, db.PeriodTotal] = {}
-    for total in totals:
+    for total in ordered:
         name = total.name or owner.get(total.key) or f"app {total.key}"
         known = by_game.get(name)
         if known is None:
-            by_game[name] = dataclasses.replace(total, key=name, name=name)
+            by_game[name] = dataclasses.replace(total, name=name)
         else:
             by_game[name] = dataclasses.replace(
                 known, audience=known.audience + total.audience, seen=max(known.seen, total.seen)

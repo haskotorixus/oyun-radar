@@ -59,7 +59,7 @@ alongside the global picture.
 |---|---|---|
 | 🟣 **Twitch** (Helix API) | Top 100 games with viewers and channels, all languages; **every** Turkish live stream, grouped by game | every 4 h |
 | 🟢 **Kick** (public API v2) | **Every** Turkish live stream, grouped by category | every 4 h |
-| 🔗 **IGDB** | Links Twitch games to Steam app ids; Kick categories are matched to Twitch games by name | every 4 h |
+| 🔗 **IGDB** | Links Twitch games to Steam app ids; Kick categories are matched to Twitch games by name; genres, themes, game modes and player perspectives of each game | every 4 h (details weekly) |
 | 🔵 **Steam** (Web API) | Current player count of every linked game | every 4 h |
 | 💬 **Steam reviews** (Web API) | New reviews, all languages and Turkish, with vote and playtime | daily |
 | 🟠 **SteamSpy** | Estimated owners, price and user tags | weekly |
@@ -125,6 +125,7 @@ radar setup             # folders, your keys (hidden typing), a key check, the d
 radar collect --force   # every source now, about 25–30 minutes the first time
 radar top               # what is watched and played right now
 radar trends            # once there are two weeks of data: which games are rising
+radar genres            # audience by genre: global, Turkish, Steam
 ```
 
 `radar` is now on your PATH. Update it with `uv tool upgrade oyun-radar` and remove it with
@@ -185,6 +186,7 @@ new home folder; edit that copy to change limits, languages and name mappings.
 | `radar status` | For each source: state, last success, when it runs next, last error. Also the database size and the scheduled task's last result. Exit code 1 if a source has a problem. |
 | `radar top [twitch\|kick\|steam] [--lang tr] [-n 20]` | Top games of the newest snapshots, read from the database (no API calls). |
 | `radar trends [twitch\|kick\|steam] [--lang tr] [--days 7] [--falling] [-n 20]` | Biggest gains (or with `--falling`, losses) in average audience per game: the last 7 days against the 7 days before (no API calls). A snapshot a game is missing from counts as 0; games below `min_average` in `config.toml` are left out. Until both periods have snapshots, it shows the most watched games instead. |
+| `radar genres [--by genre\|theme\|mode\|perspective\|tag] [--sort global\|local\|steam] [--rising] [--days 7]` | Average audience per genre (or IGDB theme, game mode, player perspective, or Steam tag): Twitch all languages, Twitch + Kick in Turkish, and Steam players, each with its share and its change against the 7 days before. A game counts in each of its genres; `--rising` orders by the largest gain in percent. |
 | `radar schedule on` / `off` | Registers or removes the hourly task (see [Scheduling](#-scheduling)). |
 | `uv run pytest` | Runs the tests, in a clone (no network needed). |
 
@@ -329,8 +331,8 @@ radar collect --source igdb
 ```
 
 Links the same game across sources, so that each row of `games` can carry a Twitch id, a Kick
-category id and a Steam app id. It changes only the `games` table, in one transaction, and a
-second run changes nothing.
+category id and a Steam app id, and reads each game's genres and the like from IGDB. Everything
+is written in one transaction, and a second run changes nothing.
 
 1. **Kick → Twitch, by name.** Names are compared without case, accents, punctuation or spaces
    (the Turkish `ı` counts as `i`), so "Metin 2" matches "Metin2". Candidates are the Twitch games
@@ -345,6 +347,12 @@ second run changes nothing.
    lowest remaining app id is taken.
 3. **Manual Steam app ids.** `[steam_appid_overrides]` in `config.toml` covers games whose IGDB
    entry has no Steam link (or a wrong one); it wins over IGDB.
+4. **Steam → IGDB.** Twitch gives no IGDB id for a few big games (Counter-Strike, Dota 2). Games
+   with a Steam app id but no IGDB id get one from IGDB's external games, asked by Steam app id.
+5. **Details.** Genres, themes, game modes, player perspectives and the first release date of
+   every game with an IGDB id (`POST https://api.igdb.com/v4/games`, names expanded inline with
+   `genres.name` etc.). New games get theirs in the next run; the rest are read again after
+   `details_refresh_days` (`[igdb]` in `config.toml`, 7 days). About 550 games take 2 requests.
 
 The run also refreshes `is_game` from the non-game list in `config.toml`, and prints how many
 games have a Steam app id, how many are on IGDB but not on Steam (e.g. Fortnite, VALORANT), and
@@ -436,6 +444,8 @@ Everything lives in one SQLite file, `data/radar.db` in the home folder.
 | `kick_snapshots` | category per measurement: viewers, channels, rank, `channels_capped` |
 | `steam_snapshots` | Steam app per measurement: current players |
 | `steamspy` | Steam app per day: owners range, price, tags (JSON) |
+| `igdb_games` | IGDB game: first release date, when IGDB was last asked |
+| `igdb_traits` | IGDB game and genre, theme, game mode or player perspective |
 | `reviews` | Steam review: time, language, thumbs up or down, playtime, text |
 | `runs` | source per call: start, end, status, rows written, error |
 
@@ -457,7 +467,7 @@ Everything lives in one SQLite file, `data/radar.db` in the home folder.
 **Phase 2: analysis and weekly report**
 
 - [x] Rising and falling games: `radar trends`
-- [ ] Rising genres
+- [x] Audience by genre, theme, game mode, perspective and Steam tag: `radar genres`
 - [ ] What players complain about, from reviews
 - [ ] Gaps a solo developer could fill
 - [ ] Weekly report

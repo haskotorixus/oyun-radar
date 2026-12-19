@@ -5,6 +5,7 @@
   radar status                             last runs, problems, next runs, scheduled task
   radar top [SOURCE] [--lang CODE] [-n N]  top games of the newest snapshots in the database
   radar trends [SOURCE] [--days D] [...]   biggest gains: last D days vs the D days before
+  radar genres [--by KIND] [--sort COL]    audience by genre, theme, mode, perspective or tag
   radar schedule on|off                    register or remove the hourly Windows task
 
 Install it from the cloned repo with `uv tool install --editable .`, or from GitHub with
@@ -15,7 +16,7 @@ live in the home folder (see config.py). Inside the repo, `uv run radar ...` wor
 import argparse
 import sqlite3
 
-from radar import collect, db, schedule, setup, show, status, trends
+from radar import collect, db, genres, schedule, setup, show, status, trends
 from radar.config import find_home, home, home_path, load_config
 
 
@@ -87,6 +88,30 @@ def build_parser() -> argparse.ArgumentParser:
                                help=f"rows per table (default: {trends.TOP_N})")
     trends_parser.set_defaults(command_parser=trends_parser)
 
+    genres_parser = commands.add_parser(
+        "genres",
+        help="audience by genre (or theme, game mode, perspective, Steam tag)",
+        description="Sum each game's average audience (as in `radar trends`) over its genres: "
+        "Twitch all languages, Twitch + Kick in the local language, and Steam players, each "
+        "with its share and its change against the D days before. A game counts in each of "
+        "its genres. Genres, themes, modes and perspectives come from IGDB, tags from "
+        "SteamSpy. Reads only; asks no API.",
+    )
+    genres_parser.add_argument("--by", choices=genres.KINDS, default="genre",
+                               help="what to group by (default: genre)")
+    genres_parser.add_argument("--sort", choices=genres.COLUMNS, default="global",
+                               help="column to order by: global (Twitch all languages), local "
+                               "(Twitch + Kick in [kick] language, tr) or steam "
+                               "(default: global)")
+    genres_parser.add_argument("--rising", action="store_true",
+                               help="order by the largest gain in percent in the --sort column")
+    genres_parser.add_argument("--days", type=collect.positive_int, default=trends.DEFAULT_DAYS,
+                               metavar="D",
+                               help=f"length of each period (default: {trends.DEFAULT_DAYS})")
+    genres_parser.add_argument("-n", type=collect.positive_int, default=genres.TOP_N, metavar="N",
+                               help=f"rows (default: {genres.TOP_N})")
+    genres_parser.set_defaults(command_parser=genres_parser)
+
     schedule_parser = commands.add_parser(
         "schedule",
         help="register or remove the hourly Windows task",
@@ -142,6 +167,21 @@ def run_trends(args: argparse.Namespace) -> int:
     return 0 if printed else 1
 
 
+def run_genres(args: argparse.Namespace) -> int:
+    """Print the genre table. Exit code 1 if there is nothing to show yet."""
+    config = load_config()
+    conn = open_existing_database(config)
+    if conn is None:
+        return 1
+    try:
+        shown = genres.show_genres(
+            conn, config, args.by, args.sort, args.rising, args.n, args.days
+        )
+    finally:
+        conn.close()
+    return 0 if shown else 1
+
+
 def run_status() -> int:
     config = load_config()
     return status.show_status(
@@ -163,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
         return schedule.schedule_on(home()) if args.action == "on" else schedule.schedule_off()
     if args.command == "trends":
         return run_trends(args)
+    if args.command == "genres":
+        return run_genres(args)
     return run_top(args)
 
 

@@ -129,6 +129,11 @@ def test_without_snapshots_before_it_shows_the_most_watched(conn, config, capsys
 
 
 def test_steam_extra_apps_are_added_to_their_game(conn, config, capsys):
+    current, previous = trends.last_periods(7, NOW)
+    table = trends.load_table(conn, config, "steam", None, current, previous)
+    (game,) = table.games
+    assert (game.key, game.name, game.average) == ("271590", "Grand Theft Auto V", 150_000)
+
     trends.show_trends(conn, config, ("steam",), now=NOW)
     out = capsys.readouterr().out
     assert "Grand Theft Auto V" in out and "150,000" in out  # (150k + 150k) / 2
