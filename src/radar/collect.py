@@ -1,63 +1,273 @@
-"""Main entry point: `uv run python -m radar.collect`.
+"""Main program: `uv run python -m radar.collect`.
 
-Collectors are added step by step. Available now:
-  --init-db                 create the database and its tables
-  --source twitch           measure Twitch: top games in all languages, every Turkish stream
-  --source kick             measure Kick: every Turkish stream, grouped by category
-  --source igdb             link Kick categories to Twitch games, find Steam app ids (IGDB)
-  --source steam            measure current Steam players of every game with a Steam app id
-  --source reviews          store new Steam reviews (all languages and Turkish) of every game
-  --source steamspy         store SteamSpy owners range, price and tags of every game
-  --max-pages N             Twitch all-languages: pages of 100 streams per game, this run only
-  --max-apps N              Steam reviews: only the first N apps, for a quick test
+Without options it runs every source that is due, in this order:
+
+  twitch    live viewers and channels               every live_interval_hours
+  kick      live viewers and channels (Turkish)     every live_interval_hours
+  igdb      link Kick to Twitch, find Steam app ids every live_interval_hours (after both)
+  steam     current Steam players                   every live_interval_hours (after igdb)
+  reviews   new Steam reviews                       every reviews_interval_hours
+  steamspy  owners range, price, tags               every steamspy_interval_days
+
+A source is due when its last successful run started at least its interval ago, minus
+grace_minutes (so it does not skip a turn when the scheduler fires a little early, or when it
+started late in the previous call behind slower sources). A failed run does not count: a source
+whose scheduled run failed stays due, and runs again at the next call. Each source runs on its own: an error is logged and
+recorded, and the next source still runs. Every source, run or skipped, gets a row in `runs`.
+
+Options:
+  --init-db        create the database and its tables, then stop
+  --force          run every source now, due or not
+  --source NAME    run one source now, due or not, and print its top-10 tables
+  --max-pages N    with --source twitch: pages of 100 streams per game (a test run)
+  --max-apps N     with --source reviews: only the first N Steam apps (a test run)
+
+Test runs (--max-pages, --max-apps) are not recorded in `runs`, so they do not delay the
+schedule. Logs go to the console and to logs/collect-YYYY-MM-DD.log. The exit code is 1 if any
+source failed, else 0.
 """
 
 import argparse
-import json
 import logging
+import re
 import sqlite3
 import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from radar import db
+from radar import db, show
 from radar.config import load_config, project_path
 from radar.sources import igdb, kick, steam, steamspy, twitch
 
-SOURCES = ("twitch", "kick", "igdb", "steam", "reviews", "steamspy")
+log = logging.getLogger("radar.collect")
 
-# How many rows the verification table shows per language.
-TOP_N = 10
+
+# --- Sources -------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Options:
+    """Limits for a test run; None means the normal, full run."""
+
+    max_pages: int | None = None  # Twitch all-languages: pages per game
+    max_apps: int | None = None  # Steam reviews: first N apps
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    interval: Callable[[dict[str, Any]], timedelta]  # from config.toml [schedule]
+    collect: Callable[[sqlite3.Connection, dict[str, Any], Options], Any]
+    rows: Callable[[Any], int]  # rows written (or changed), from collect()'s result
+    show: Callable[[sqlite3.Connection, dict[str, Any], Any], None]
+
+
+def live_interval(config: dict[str, Any]) -> timedelta:
+    return timedelta(hours=config["schedule"]["live_interval_hours"])
+
+
+def reviews_interval(config: dict[str, Any]) -> timedelta:
+    return timedelta(hours=config["schedule"]["reviews_interval_hours"])
+
+
+def steamspy_interval(config: dict[str, Any]) -> timedelta:
+    return timedelta(days=config["schedule"]["steamspy_interval_days"])
+
+
+def igdb_changes(result: igdb.CollectResult) -> int:
+    """Rows of `games` that changed: links, is_game updates and Steam app ids."""
+    return (sum(result.linked.values()) + result.is_game_changed
+            + result.steam_from_igdb + result.steam_from_overrides)
+
+
+SOURCES: tuple[Source, ...] = (
+    Source(
+        "twitch", live_interval,
+        lambda conn, config, o: twitch.collect(
+            conn, config, twitch.Credentials.from_env(), max_pages=o.max_pages),
+        lambda r: r.rows_written, show.show_twitch,
+    ),
+    Source(
+        "kick", live_interval,
+        lambda conn, config, o: kick.collect(conn, config, kick.Credentials.from_env()),
+        lambda r: r.rows_written, show.show_kick,
+    ),
+    Source(
+        "igdb", live_interval,  # IGDB uses the Twitch app credentials
+        lambda conn, config, o: igdb.collect(conn, config, twitch.Credentials.from_env()),
+        igdb_changes, show.show_igdb,
+    ),
+    Source(
+        "steam", live_interval,
+        lambda conn, config, o: steam.collect(conn, config),
+        lambda r: r.rows_written, show.show_steam,
+    ),
+    Source(
+        "reviews", reviews_interval,
+        lambda conn, config, o: steam.collect_reviews(conn, config, max_apps=o.max_apps),
+        lambda r: r.rows_written, show.show_reviews,
+    ),
+    Source(
+        "steamspy", steamspy_interval,
+        lambda conn, config, o: steamspy.collect(conn, config),
+        lambda r: r.rows_written, show.show_steamspy,
+    ),
+)
+SOURCE_BY_NAME = {source.name: source for source in SOURCES}
+
+
+# --- Running sources -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Outcome:
+    source: str
+    status: str  # "ok", "error" or "skipped"
+    rows_written: int = 0
+    seconds: float = 0.0
+    error: str | None = None
+    next_due: datetime | None = None  # for "skipped"
+    result: Any = None  # what the source's collect() returned, for "ok"
+
+
+def iso(moment: datetime) -> str:
+    """UTC ISO 8601, as stored in the database."""
+    return moment.astimezone(UTC).replace(microsecond=0).isoformat()
+
+
+def local(moment: datetime) -> str:
+    """Local time for log messages, matching the local timestamps at the start of each line."""
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def describe_error(exc: BaseException) -> str:
+    """One line for `runs.error`: the error type and message, query strings removed from URLs
+    (no key is ever sent in a URL, but this keeps the record clean), at most 500 characters."""
+    text = f"{type(exc).__name__}: {exc}"
+    text = re.sub(r"(https?://[^\s'\"?]+)\?[^\s'\"]*", r"\1", text)
+    text = " ".join(text.split())
+    return text[:500]
+
+
+def next_due_time(conn: sqlite3.Connection, source: Source, config: dict[str, Any]) -> datetime | None:
+    """When the source is due again: its last successful start plus its interval.
+    None if it never succeeded, which means it is due now."""
+    last = db.last_ok_run_start(conn, source.name)
+    if last is None:
+        return None
+    return datetime.fromisoformat(last) + source.interval(config)
+
+
+def run_one(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    source: Source,
+    options: Options,
+    *,
+    record: bool,
+    clock: Callable[[], datetime],
+    timer: Callable[[], float],
+) -> Outcome:
+    """Run one source, catching any error, and record the run in `runs` if `record`."""
+    run_id = db.start_run(conn, source.name, iso(clock())) if record else None
+    log.info("%s: starting", source.name)
+    start = timer()
+    try:
+        result = source.collect(conn, config, options)
+    except Exception as exc:  # one failing source must not stop the others
+        seconds = timer() - start
+        error = describe_error(exc)
+        if conn.in_transaction:  # sources roll back their own writes; this is a safety net
+            conn.rollback()
+        log.error("%s: failed after %.0f s: %s", source.name, seconds, error, exc_info=exc)
+        if run_id is not None:
+            db.finish_run(conn, run_id, iso(clock()), "error", 0, error)
+        return Outcome(source.name, "error", seconds=seconds, error=error)
+
+    seconds = timer() - start
+    rows = source.rows(result)
+    if run_id is not None:
+        db.finish_run(conn, run_id, iso(clock()), "ok", rows)
+    log.info("%s: ok, %d rows in %.0f s", source.name, rows, seconds)
+    return Outcome(source.name, "ok", rows, seconds, result=result)
+
+
+def run_sources(
+    conn: sqlite3.Connection,
+    config: dict[str, Any],
+    sources: tuple[Source, ...] | list[Source],
+    *,
+    force: bool = False,
+    record: bool = True,
+    options: Options = Options(),
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    timer: Callable[[], float] = time.monotonic,
+) -> list[Outcome]:
+    """Run the sources in order: those that are due, or all of them with `force`."""
+    grace = timedelta(minutes=config["schedule"]["grace_minutes"])
+    outcomes: list[Outcome] = []
+    for source in sources:
+        if not force:
+            next_due = next_due_time(conn, source, config)
+            now = clock()
+            if next_due is not None and now < next_due - grace:
+                if record:
+                    db.record_skipped(conn, source.name, iso(now))
+                log.info("%s: not due until %s (local time, minus %d minutes grace)",
+                         source.name, local(next_due), grace.total_seconds() // 60)
+                outcomes.append(Outcome(source.name, "skipped", next_due=next_due))
+                continue
+        outcomes.append(
+            run_one(conn, config, source, options, record=record, clock=clock, timer=timer)
+        )
+    return outcomes
+
+
+def log_summary(outcomes: list[Outcome]) -> None:
+    log.info("Run summary:")
+    log.info("  %-9s %-8s %8s %8s  %s", "source", "status", "rows", "seconds", "note")
+    for o in outcomes:
+        if o.status == "skipped":
+            rows, seconds, note = "-", "-", f"due {local(o.next_due)}" if o.next_due else ""
+        else:
+            rows = f"{o.rows_written:,}" if o.status == "ok" else "-"
+            seconds, note = f"{o.seconds:.0f}", o.error or ""
+        log.info("  %-9s %-8s %8s %8s  %s", o.source, o.status, rows, seconds, note)
+
+
+# --- Program -------------------------------------------------------------------------------
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="radar.collect",
-        description="Collect game data from Twitch, Kick and Steam into SQLite.",
+        description="Collect game data from Twitch, Kick and Steam into SQLite. "
+        "Without options, runs every source that is due.",
     )
-    parser.add_argument(
-        "--init-db",
-        action="store_true",
-        help="create the database and its tables (safe to run more than once)",
-    )
-    parser.add_argument(
-        "--source",
-        choices=SOURCES,
-        help="collect from this source now",
-    )
-    parser.add_argument(
-        "--max-pages",
-        type=positive_int,
-        metavar="N",
-        help="Twitch, all-languages measurement: pages of 100 streams to read per game "
-        "(overrides max_stream_pages_per_game in config.toml for this run)",
-    )
-    parser.add_argument(
-        "--max-apps",
-        type=positive_int,
-        metavar="N",
-        help="Steam reviews: read only the first N Steam apps (for a quick test)",
-    )
-    return parser.parse_args(argv)
+    parser.add_argument("--init-db", action="store_true",
+                        help="create the database and its tables, then stop")
+    parser.add_argument("--force", action="store_true",
+                        help="run every source now, due or not")
+    parser.add_argument("--source", choices=list(SOURCE_BY_NAME),
+                        help="run this source now, due or not, and print its tables")
+    parser.add_argument("--max-pages", type=positive_int, metavar="N",
+                        help="with --source twitch: pages of 100 streams per game "
+                        "(a test run, not recorded in runs)")
+    parser.add_argument("--max-apps", type=positive_int, metavar="N",
+                        help="with --source reviews: only the first N Steam apps "
+                        "(a test run, not recorded in runs)")
+    args = parser.parse_args(argv)
+    if args.max_pages is not None and args.source != "twitch":
+        parser.error("--max-pages needs --source twitch")
+    if args.max_apps is not None and args.source != "reviews":
+        parser.error("--max-apps needs --source reviews")
+    if args.force and args.source:
+        parser.error("use either --force or --source")
+    return args
 
 
 def positive_int(text: str) -> int:
@@ -67,15 +277,24 @@ def positive_int(text: str) -> int:
     return value
 
 
-def setup_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
+def setup_logging(log_dir: Path) -> Path:
+    """Log to the console and to logs/collect-YYYY-MM-DD.log (local date). Returns the file."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = log_dir / f"collect-{datetime.now():%Y-%m-%d}.log"
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
     )
+    console = logging.StreamHandler()
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    for handler in (console, file_handler):
+        handler.setFormatter(formatter)
+        root.addHandler(handler)
     # httpx logs every request at INFO level; keep only its warnings.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    return log_file
 
 
 def open_database(config: dict[str, Any]) -> sqlite3.Connection:
@@ -85,284 +304,39 @@ def open_database(config: dict[str, Any]) -> sqlite3.Connection:
     return conn
 
 
-def init_database() -> None:
-    config = load_config()
-    conn = open_database(config)
-    try:
-        tables = db.list_tables(conn)
-    finally:
-        conn.close()
-
-    print(f"Database ready: {project_path(config['paths']['db'])}")
-    print(f"Tables ({len(tables)}): {', '.join(tables)}")
-
-
-def run_twitch(max_pages: int | None) -> None:
-    config = load_config()
-    credentials = twitch.Credentials.from_env()
-    conn = open_database(config)
-    try:
-        result = twitch.collect(conn, config, credentials, max_pages=max_pages)
-        print(
-            f"\nTwitch snapshot {result.collected_at}: {result.games} categories, "
-            f"{result.rows_written} rows written, {result.requests_sent} requests"
-        )
-        for language in config["twitch"]["languages"]:
-            if language == twitch.ALL_LANGUAGES:
-                print_twitch_top(conn, result.collected_at, language, result.max_pages)
-            else:
-                print_twitch_top(conn, result.collected_at, language, result.max_scan_pages)
-        print(
-            "\n+ = page limit reached: the real viewer and channel counts may be higher."
-            "\n* = not in Twitch's global top list; found by the single-language scan."
-        )
-    finally:
-        conn.close()
-
-
-def print_twitch_top(
-    conn: sqlite3.Connection, collected_at: str, language: str, page_limit: int
-) -> None:
-    """Print the top games of one snapshot, read back from the database."""
-    shown: list[db.TwitchRankingRow] = []
-    left_out: list[db.TwitchRankingRow] = []  # non-games ranked above the last game shown
-    for row in db.twitch_snapshot_ranking(conn, collected_at, language):
-        if len(shown) == TOP_N:
-            break
-        (shown if row.is_game else left_out).append(row)
-
-    if language == twitch.ALL_LANGUAGES:
-        label = "all languages, per game"
-    else:
-        label = f"language={language}, all live streams"
-    print(f"\nTop {TOP_N} games on Twitch ({label})")
-    print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}  Pages")
-    for row in shown:
-        limit_mark = "+" if row.pages_fetched >= page_limit else " "
-        top_mark = " " if row.in_top_list else "*"
-        print(
-            f"{row.rank:>4}  {row.name[:38] + ' ' + top_mark:<40} {row.viewers:>10,} "
-            f"{row.channels:>10,}{limit_mark} {row.pages_fetched:>4}"
-        )
-    if left_out:
-        names = ", ".join(row.name for row in left_out)
-        print(f"      Non-game categories not listed: {names}")
-
-
-def run_kick() -> None:
-    config = load_config()
-    credentials = kick.Credentials.from_env()
-    conn = open_database(config)
-    try:
-        result = kick.collect(conn, config, credentials)
-        print(
-            f"\nKick snapshot {result.collected_at}: {result.streams} live streams "
-            f"(language={result.language}) in {result.categories} categories, "
-            f"{result.rows_written} rows written, {result.requests_sent} requests"
-        )
-        print_kick_top(conn, result.collected_at, result.language)
-        if result.truncated:
-            print("\n+ = page limit reached: the real viewer and channel counts are higher.")
-    finally:
-        conn.close()
-
-
-def print_kick_top(conn: sqlite3.Connection, collected_at: str, language: str) -> None:
-    """Print the top games of one Kick snapshot, read back from the database."""
-    shown: list[db.KickRankingRow] = []
-    left_out: list[db.KickRankingRow] = []  # non-games ranked above the last game shown
-    for row in db.kick_snapshot_ranking(conn, collected_at, language):
-        if len(shown) == TOP_N:
-            break
-        (shown if row.is_game else left_out).append(row)
-
-    print(f"\nTop {TOP_N} games on Kick (language={language}, all live streams)")
-    print(f"{'#':>4}  {'Game':<40} {'Viewers':>10} {'Channels':>10}")
-    for row in shown:
-        mark = "+" if row.channels_capped else " "
-        print(f"{row.rank:>4}  {row.name[:40]:<40} {row.viewers:>10,} {row.channels:>10,}{mark}")
-    if left_out:
-        names = ", ".join(row.name for row in left_out)
-        print(f"      Non-game categories not listed: {names}")
-
-
-def run_igdb() -> None:
-    config = load_config()
-    credentials = twitch.Credentials.from_env()  # IGDB uses the Twitch app credentials
-    conn = open_database(config)
-    try:
-        result = igdb.collect(conn, config, credentials)
-        linked = sum(result.linked.values())
-        how = ", ".join(f"{name}: {count}" for name, count in result.linked.most_common())
-        if result.is_game_changed:
-            print(f"\nis_game updated from config.toml for {result.is_game_changed} rows")
-        print(f"\nKick -> Twitch: {result.kick_categories_checked} unlinked Kick categories checked")
-        print(f"  linked now:  {linked}" + (f" ({how})" if how else ""))
-        print(f"  games not matched: {len(result.unmatched)}")
-        if result.conflicts:
-            print(f"  second Kick categories of an already linked game: {len(result.conflicts)}"
-                  " (kept separate, see log)")
-        print(
-            f"IGDB -> Steam: {result.igdb_ids_checked} games checked, "
-            f"{result.steam_from_igdb} Steam app ids found, "
-            f"{result.steam_from_overrides} set from config.toml"
-            + (f"; {result.several_steam_apps} list several Steam apps (lowest id taken)"
-               if result.several_steam_apps else "")
-        )
-        print(f"Requests: {result.requests_sent}")
-
-        summary = db.link_summary(conn)
-        print(f"\nGames in the database (is_game = 1): {summary.games}")
-        print(f"  with a Steam app id:            {summary.with_steam}")
-        print(f"  known to IGDB, not on Steam:    {summary.igdb_without_steam}")
-        print(f"  no IGDB id:                     {summary.without_igdb}"
-              f" (of which {summary.kick_only} Kick categories not linked to Twitch)")
-
-        print_audience(conn, "Most watched games with a Steam app id", "g.steam_appid IS NOT NULL")
-        print_audience(
-            conn, "Most watched games without a Steam app id", "g.steam_appid IS NULL"
-        )
-        print_audience(
-            conn,
-            "Most watched Kick categories not linked to Twitch",
-            "g.kick_category_id IS NOT NULL AND g.twitch_game_id IS NULL",
-        )
-    finally:
-        conn.close()
-
-
-def print_audience(conn: sqlite3.Connection, title: str, where: str) -> None:
-    """Print games matching `where`, ordered by viewers in the latest Twitch + Kick snapshots."""
-    print(f"\n{title} (latest Twitch all-languages + Kick viewers)")
-    print(f"  {'Game':<40} {'Twitch':>8} {'Kick':>8} {'IGDB':>8} {'Steam':>8}")
-    for row in db.games_by_audience(conn, where=where, limit=TOP_N):
-        igdb_id = str(row.igdb_id) if row.igdb_id is not None else "-"
-        steam = str(row.steam_appid) if row.steam_appid is not None else "-"
-        print(
-            f"  {row.name[:40]:<40} {row.twitch_viewers:>8,} {row.kick_viewers:>8,} "
-            f"{igdb_id:>8} {steam:>8}"
-        )
-
-
-def run_steam() -> None:
-    config = load_config()
-    conn = open_database(config)
-    try:
-        result = steam.collect(conn, config)
-        print(
-            f"\nSteam snapshot {result.collected_at}: {result.apps} apps asked, "
-            f"{result.rows_written} rows written, {result.requests_sent} requests"
-        )
-        if result.missing:
-            print(f"  no player count from Steam for {len(result.missing)} app ids: "
-                  f"{', '.join(map(str, result.missing))}")
-
-        # Extra apps from config.toml have no games row: name them after their game.
-        extra_names = {
-            int(appid): f"{name} (extra app)"
-            for name, ids in config.get("steam_extra_apps", {}).items()
-            for appid in ids
-        }
-        print(f"\nTop {TOP_N} games on Steam (current players)")
-        print(f"{'#':>4}  {'Game':<40} {'Players':>10} {'App id':>10}")
-        for row in db.steam_snapshot_ranking(conn, result.collected_at, TOP_N):
-            name = row.name or extra_names.get(row.steam_appid, "?")
-            print(f"{row.rank:>4}  {name[:40]:<40} {row.current_players:>10,} {row.steam_appid:>10}")
-    finally:
-        conn.close()
-
-
-def run_reviews(max_apps: int | None) -> None:
-    config = load_config()
-    conn = open_database(config)
-    try:
-        result = steam.collect_reviews(conn, config, max_apps=max_apps)
-        print(
-            f"\nSteam reviews: {result.apps} apps, {len(result.passes)} passes, "
-            f"{result.requests_sent} requests"
-        )
-        for language in config["steam"]["review_languages"]:
-            passes = [p for p in result.passes if p.language == language]
-            found = sum(len(p.reviews) for p in passes)
-            capped = sum(p.capped for p in passes)
-            print(f"  language={language}: {found:,} new reviews found"
-                  + (f", daily limit reached for {capped} apps" if capped else ""))
-        print(f"  new rows written: {result.rows_written:,} "
-              f"(a review found in both passes is stored once)")
-        print(f"  reviews stored in total: {result.total_stored:,}")
-
-        names = db.steam_app_names(conn)
-        for language in config["steam"]["review_languages"]:
-            passes = sorted(
-                (p for p in result.passes if p.language == language and p.reviews),
-                key=lambda p: (-len(p.reviews), p.steam_appid),
-            )[:TOP_N]
-            if not passes:
-                continue
-            print(f"\nMost new reviews (language={language})")
-            print(f"{'Game':<40} {'New':>6} {'Positive':>9}")
-            for p in passes:
-                positive = sum(r.voted_up for r in p.reviews) / len(p.reviews)
-                name = names.get(p.steam_appid, f"app {p.steam_appid}")
-                mark = "+" if p.capped else " "
-                print(f"{name[:40]:<40} {len(p.reviews):>5}{mark} {positive:>8.0%}")
-        if any(p.capped for p in result.passes):
-            print("\n+ = daily limit reached: more new reviews exist.")
-    finally:
-        conn.close()
-
-
-def run_steamspy() -> None:
-    config = load_config()
-    conn = open_database(config)
-    try:
-        result = steamspy.collect(conn, config)
-        print(
-            f"\nSteamSpy {result.collected_on}: {result.apps} apps asked, "
-            f"{result.rows_written} rows written, {result.requests_sent} requests"
-        )
-        if result.missing:
-            print(f"  no data from SteamSpy for {len(result.missing)} app ids: "
-                  f"{', '.join(map(str, result.missing))}")
-
-        rows = db.steamspy_rows(conn, result.collected_on)  # read back from the database
-        rows.sort(key=lambda r: (-steamspy.owners_lower_bound(r.owners_range), r.steam_appid))
-        print(f"\nTop {TOP_N} games by estimated owners (SteamSpy)")
-        print(f"{'Game':<34} {'Owners':>28} {'Price':>8}  Top tags")
-        for row in rows[:TOP_N]:
-            name = row.name or f"app {row.steam_appid}"
-            price = "-" if row.price is None else ("free" if row.price == 0 else f"${row.price / 100:.2f}")
-            tags = ", ".join(list(json.loads(row.tags))[:3])
-            print(f"{name[:34]:<34} {row.owners_range:>28} {price:>8}  {tags}")
-    finally:
-        conn.close()
-
-
 def main(argv: list[str] | None = None) -> int:
     # A game name the console cannot show becomes "?" instead of crashing the program.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    setup_logging()
     args = parse_args(argv)
+    config = load_config()
+    setup_logging(project_path(config["paths"]["logs"]))
 
-    if not args.init_db and args.source is None:
-        print(f"Nothing to do. Use --init-db, or --source ({' | '.join(SOURCES)}) to collect.")
-        return 0
-    if args.init_db:
-        init_database()
-    if args.source == "twitch":
-        run_twitch(args.max_pages)
-    elif args.source == "kick":
-        run_kick()
-    elif args.source == "igdb":
-        run_igdb()
-    elif args.source == "steam":
-        run_steam()
-    elif args.source == "reviews":
-        run_reviews(args.max_apps)
-    elif args.source == "steamspy":
-        run_steamspy()
-    return 0
+    conn = open_database(config)
+    try:
+        if args.init_db:
+            tables = db.list_tables(conn)
+            print(f"Database ready: {project_path(config['paths']['db'])}")
+            print(f"Tables ({len(tables)}): {', '.join(tables)}")
+            return 0
+
+        options = Options(max_pages=args.max_pages, max_apps=args.max_apps)
+        record = options == Options()
+        if not record:
+            log.info("Test run: not recorded in the runs table")
+
+        if args.source:
+            outcomes = run_sources(conn, config, [SOURCE_BY_NAME[args.source]], force=True,
+                                   record=record, options=options)
+            (outcome,) = outcomes
+            if outcome.status == "ok":
+                SOURCE_BY_NAME[args.source].show(conn, config, outcome.result)
+        else:
+            outcomes = run_sources(conn, config, SOURCES, force=args.force, record=record)
+        log_summary(outcomes)
+    finally:
+        conn.close()
+    return 1 if any(o.status == "error" for o in outcomes) else 0
 
 
 if __name__ == "__main__":

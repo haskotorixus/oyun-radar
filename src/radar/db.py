@@ -120,6 +120,57 @@ def utc_now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
+# --- Runs ----------------------------------------------------------------------------------
+#
+# These commit at once: a run's row must survive even if the program is stopped mid-run.
+
+UNFINISHED = "did not finish"
+
+
+def start_run(conn: sqlite3.Connection, source: str, started_at: str) -> int:
+    """Open a run row. It reads as an error until finish_run() replaces it, so a run that is
+    killed halfway stays visible. Returns the run_id."""
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO runs (started_at, source, status, error) VALUES (?, ?, 'error', ?)",
+            (started_at, source, UNFINISHED),
+        )
+    return cursor.lastrowid
+
+
+def finish_run(
+    conn: sqlite3.Connection,
+    run_id: int,
+    finished_at: str,
+    status: str,
+    rows_written: int = 0,
+    error: str | None = None,
+) -> None:
+    with conn:
+        conn.execute(
+            "UPDATE runs SET finished_at = ?, status = ?, rows_written = ?, error = ? "
+            "WHERE run_id = ?",
+            (finished_at, status, rows_written, error, run_id),
+        )
+
+
+def record_skipped(conn: sqlite3.Connection, source: str, at: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO runs (started_at, finished_at, source, status) "
+            "VALUES (?, ?, ?, 'skipped')",
+            (at, at, source),
+        )
+
+
+def last_ok_run_start(conn: sqlite3.Connection, source: str) -> str | None:
+    """started_at of the latest successful run of a source, or None if it never succeeded."""
+    row = conn.execute(
+        "SELECT MAX(started_at) FROM runs WHERE source = ? AND status = 'ok'", (source,)
+    ).fetchone()
+    return row[0]
+
+
 # --- Twitch --------------------------------------------------------------------------------
 #
 # The write functions below do not commit. The caller wraps them in one `with conn:` block,

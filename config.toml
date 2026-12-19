@@ -12,6 +12,10 @@ live_interval_hours = 4
 reviews_interval_hours = 24
 # SteamSpy owners, price and tags.
 steamspy_interval_days = 7
+# A source counts as due this much before its interval is over, so it does not skip a whole
+# turn when the scheduler fires a little early, or when it started late in the previous call
+# (SteamSpy runs after the reviews and can start ~20 minutes into a call).
+grace_minutes = 30
 
 [http]
 timeout_seconds = 20

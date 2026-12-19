@@ -5,9 +5,9 @@ local SQLite database. The long-term goal is a weekly report on which game genre
 players complain about, and where a solo developer could find a gap. There is a special focus on
 Turkey (Turkish-language streams and Turkish Steam reviews), alongside the global picture.
 
-> **Status:** Phase 1 (collector + SQLite), step 7 of 9: every collector works (Twitch, Kick,
-> Steam players, Steam reviews, SteamSpy) and games are linked across the platforms. Running
-> them all with one command, and scheduling, follow.
+> **Status:** Phase 1 (collector + SQLite), step 8 of 9: every collector works (Twitch, Kick,
+> Steam players, Steam reviews, SteamSpy), games are linked across the platforms, and one
+> command runs every source that is due. Windows Task Scheduler setup follows.
 
 ## Only official APIs are used
 
@@ -20,7 +20,7 @@ endpoints.
 |---|---|---|
 | Twitch (Helix API) | Top games, viewers and channels per game (all languages and Turkish) | Every 4 hours |
 | Kick (public API v2) | Every Turkish live stream, grouped by category: viewers and channels | Every 4 hours |
-| IGDB | Mapping from Twitch games to Steam app IDs (Kick categories are linked to Twitch games by name) | With Twitch |
+| IGDB | Mapping from Twitch games to Steam app IDs (Kick categories are linked to Twitch games by name) | Every 4 hours, after Twitch and Kick |
 | Steam Web API | Current player counts | Every 4 hours |
 | Steam reviews (Web API) | New reviews (all languages and Turkish) | Daily |
 | SteamSpy | Estimated owners, price, tags | Weekly |
@@ -59,6 +59,42 @@ uv run python -m radar.collect --init-db
 
 The database is written to `data/radar.db`. Collected data, including review texts, is never
 committed to this repository.
+
+### Collecting everything that is due
+
+```powershell
+uv run python -m radar.collect           # every source that is due
+uv run python -m radar.collect --force   # every source now, due or not
+```
+
+This is the command the scheduler runs. Sources run in this order: Twitch, Kick, IGDB linking
+(so new Kick categories get linked), Steam players (so newly found Steam apps are measured),
+Steam reviews, SteamSpy.
+
+- **Due or not:** each call looks at the `runs` table. A source is due when its last
+  successful run started at least its interval ago (`[schedule]` in `config.toml`: 4 hours for
+  Twitch, Kick, IGDB and Steam players, 24 hours for reviews, 7 days for SteamSpy), minus
+  `grace_minutes` (30). The grace keeps a source from skipping a turn when the scheduler fires a
+  little early, or when the source started late in the previous call because the sources
+  before it took long. A source that is not due is recorded as `skipped`. A failed run does
+  not count: a source whose scheduled run failed stays due, and runs again at the next call.
+- **Errors:** each source runs on its own. If one fails (after the retries for 429 and 5xx),
+  the error is logged and recorded in `runs`, nothing of that source is written, and the next
+  source still runs. The exit code is 1 if any source failed, so Task Scheduler shows it.
+- **`runs` table:** one row per source per call, with start and end time (UTC), status
+  (`ok`, `error`, `skipped`), rows written and the error message. A run that was killed halfway
+  stays as `error` with "did not finish".
+- **Logs:** written to the console and to `logs/collect-YYYY-MM-DD.log`, with the full
+  traceback of any error, and a summary table at the end.
+
+A full run of every source takes about 25 minutes, mostly reviews and SteamSpy; a normal
+4-hourly call (Twitch, Kick, IGDB, Steam players) takes about 5 minutes.
+
+### One source at a time
+
+`--source NAME` runs one source now, due or not, records it in `runs`, and prints its top-10
+tables. `--max-pages` and `--max-apps` (below) make a test run: it is **not** recorded in
+`runs`, so a short test does not delay the next real run.
 
 ### Twitch
 
