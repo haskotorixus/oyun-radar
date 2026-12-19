@@ -57,6 +57,11 @@ reviews_request_interval_seconds = 1.0
 [steamspy]
 request_interval_seconds = 1.0
 
+[trends]
+# `radar trends`: games averaging less than this (viewers, or Steam players) in both periods
+# are left out of the gain and loss lists; at that size the ups and downs are mostly noise.
+min_average = 100
+
 [non_game_categories]
 # Categories that are stored in raw data but excluded from game analysis (is_game = 0).
 # Matched by name, not by ID.

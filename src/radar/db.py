@@ -730,3 +730,88 @@ def steamspy_rows(conn: sqlite3.Connection, collected_on: str) -> list[SteamSpyR
         (collected_on,),
     ).fetchall()
     return [SteamSpyReadRow(*row) for row in rows]
+
+
+# --- Trends (sums over a period) -----------------------------------------------------------
+
+
+def snapshot_count(
+    conn: sqlite3.Connection, table: str, start: str, end: str, language: str | None = None
+) -> int:
+    """How many measurements a snapshot table holds with start <= collected_at < end."""
+    if table not in SNAPSHOT_TABLES:  # the table name goes into the SQL text, so allow only these
+        raise ValueError(f"not a snapshot table: {table}")
+    sql = f"SELECT COUNT(DISTINCT collected_at) FROM {table} WHERE collected_at >= ? AND collected_at < ?"
+    params: tuple[str, ...] = (start, end)
+    if language is not None:
+        sql += " AND language = ?"
+        params += (language,)
+    return conn.execute(sql, params).fetchone()[0]
+
+
+@dataclass(frozen=True)
+class PeriodTotal:
+    """One category or Steam app, summed over every measurement of a period."""
+
+    key: str  # twitch_game_id, kick_category_id or steam_appid, as text
+    name: str | None  # None for a Steam app with no games row (an extra app from config.toml)
+    audience: int  # viewers, or current players for Steam
+    channels: int  # 0 for Steam
+    seen: int  # measurements with at least one live channel (Steam: with a player count)
+    max_pages: int  # Twitch: the most pages read in one measurement (0 elsewhere)
+    capped: bool  # Kick: a measurement stopped at its page limit
+
+
+def twitch_period_totals(
+    conn: sqlite3.Connection, start: str, end: str, language: str
+) -> list[PeriodTotal]:
+    """Twitch categories that are games (is_game = 1), summed over start <= collected_at < end."""
+    rows = conn.execute(
+        """
+        SELECT s.twitch_game_id, g.name, SUM(s.viewers), SUM(s.channels), SUM(s.channels > 0),
+               MAX(s.pages_fetched)
+        FROM twitch_snapshots AS s
+        JOIN games AS g ON g.twitch_game_id = s.twitch_game_id
+        WHERE s.language = ? AND s.collected_at >= ? AND s.collected_at < ? AND g.is_game = 1
+        GROUP BY s.twitch_game_id
+        """,
+        (language, start, end),
+    ).fetchall()
+    return [PeriodTotal(key, name, audience, channels, seen, pages, False)
+            for key, name, audience, channels, seen, pages in rows]
+
+
+def kick_period_totals(
+    conn: sqlite3.Connection, start: str, end: str, language: str
+) -> list[PeriodTotal]:
+    """Kick categories that are games (is_game = 1), summed over start <= collected_at < end."""
+    rows = conn.execute(
+        """
+        SELECT s.kick_category_id, g.name, SUM(s.viewers), SUM(s.channels), SUM(s.channels > 0),
+               MAX(s.channels_capped)
+        FROM kick_snapshots AS s
+        JOIN games AS g ON g.kick_category_id = s.kick_category_id
+        WHERE s.language = ? AND s.collected_at >= ? AND s.collected_at < ? AND g.is_game = 1
+        GROUP BY s.kick_category_id
+        """,
+        (language, start, end),
+    ).fetchall()
+    return [PeriodTotal(str(key), name, audience, channels, seen, 0, bool(capped))
+            for key, name, audience, channels, seen, capped in rows]
+
+
+def steam_period_totals(conn: sqlite3.Connection, start: str, end: str) -> list[PeriodTotal]:
+    """Steam apps summed over start <= collected_at < end, with the game name where there is one."""
+    rows = conn.execute(
+        """
+        SELECT s.steam_appid,
+               (SELECT MIN(g.name) FROM games AS g WHERE g.steam_appid = s.steam_appid),
+               SUM(s.current_players), COUNT(*)
+        FROM steam_snapshots AS s
+        WHERE s.collected_at >= ? AND s.collected_at < ?
+        GROUP BY s.steam_appid
+        """,
+        (start, end),
+    ).fetchall()
+    return [PeriodTotal(str(appid), name, players, 0, seen, 0, False)
+            for appid, name, players, seen in rows]

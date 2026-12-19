@@ -124,6 +124,7 @@ uv tool install git+https://github.com/haskotorixus/oyun-radar
 radar setup             # folders, your keys (hidden typing), a key check, the database
 radar collect --force   # every source now, about 25–30 minutes the first time
 radar top               # what is watched and played right now
+radar trends            # once there are two weeks of data: which games are rising
 ```
 
 `radar` is now on your PATH. Update it with `uv tool upgrade oyun-radar` and remove it with
@@ -183,6 +184,7 @@ new home folder; edit that copy to change limits, languages and name mappings.
 | `radar collect --source reviews --max-apps 15` | Quick review test: the first 15 Steam apps. |
 | `radar status` | For each source: state, last success, when it runs next, last error. Also the database size and the scheduled task's last result. Exit code 1 if a source has a problem. |
 | `radar top [twitch\|kick\|steam] [--lang tr] [-n 20]` | Top games of the newest snapshots, read from the database (no API calls). |
+| `radar trends [twitch\|kick\|steam] [--lang tr] [--days 7] [--falling] [-n 20]` | Biggest gains (or with `--falling`, losses) in average audience per game: the last 7 days against the 7 days before (no API calls). A snapshot a game is missing from counts as 0; games below `min_average` in `config.toml` are left out. Until both periods have snapshots, it shows the most watched games instead. |
 | `radar schedule on` / `off` | Registers or removes the hourly task (see [Scheduling](#-scheduling)). |
 | `uv run pytest` | Runs the tests, in a clone (no network needed). |
 
@@ -454,7 +456,8 @@ Everything lives in one SQLite file, `data/radar.db` in the home folder.
 
 **Phase 2: analysis and weekly report**
 
-- [ ] Rising genres and games over time
+- [x] Rising and falling games: `radar trends`
+- [ ] Rising genres
 - [ ] What players complain about, from reviews
 - [ ] Gaps a solo developer could fill
 - [ ] Weekly report

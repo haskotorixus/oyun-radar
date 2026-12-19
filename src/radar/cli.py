@@ -4,6 +4,7 @@
   radar collect [options]                  run every source that is due (see collect.py)
   radar status                             last runs, problems, next runs, scheduled task
   radar top [SOURCE] [--lang CODE] [-n N]  top games of the newest snapshots in the database
+  radar trends [SOURCE] [--days D] [...]   biggest gains: last D days vs the D days before
   radar schedule on|off                    register or remove the hourly Windows task
 
 Install it from the cloned repo with `uv tool install --editable .`, or from GitHub with
@@ -12,8 +13,9 @@ live in the home folder (see config.py). Inside the repo, `uv run radar ...` wor
 """
 
 import argparse
+import sqlite3
 
-from radar import collect, db, schedule, setup, show, status
+from radar import collect, db, schedule, setup, show, status, trends
 from radar.config import find_home, home, home_path, load_config
 
 
@@ -63,6 +65,28 @@ def build_parser() -> argparse.ArgumentParser:
                             help=f"rows per table (default: {show.TOP_N})")
     top_parser.set_defaults(command_parser=top_parser)
 
+    trends_parser = commands.add_parser(
+        "trends",
+        help="which games gained or lost audience: last D days vs the D days before",
+        description="Compare each game's average audience in the last D days with the D days "
+        "before, from the snapshots in the database. A snapshot a game is missing from counts "
+        "as 0. Until both periods have snapshots, shows the most watched games instead. "
+        "Reads only; asks no API.",
+    )
+    trends_parser.add_argument("source", nargs="?", choices=trends.SOURCES,
+                               help="only this source (default: all three)")
+    trends_parser.add_argument("--lang", metavar="CODE",
+                               help="Twitch and Kick: only this language, 'all' or a code such "
+                               "as 'tr' (default: the languages in config.toml)")
+    trends_parser.add_argument("--days", type=collect.positive_int, default=trends.DEFAULT_DAYS,
+                               metavar="D",
+                               help=f"length of each period (default: {trends.DEFAULT_DAYS})")
+    trends_parser.add_argument("--falling", action="store_true",
+                               help="biggest losses instead of biggest gains")
+    trends_parser.add_argument("-n", type=collect.positive_int, default=trends.TOP_N, metavar="N",
+                               help=f"rows per table (default: {trends.TOP_N})")
+    trends_parser.set_defaults(command_parser=trends_parser)
+
     schedule_parser = commands.add_parser(
         "schedule",
         help="register or remove the hourly Windows task",
@@ -75,19 +99,44 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def open_existing_database(config: dict) -> sqlite3.Connection | None:
+    """The database in the home folder, or None (with a message) if there is none yet."""
+    db_path = home_path(config["paths"]["db"])
+    if not db_path.is_file():
+        print(f"No database yet at {db_path}. Run `radar setup` first.")
+        return None
+    return db.connect(db_path)
+
+
 def run_top(args: argparse.Namespace) -> int:
     """Print the newest snapshots. Exit code 1 if there is nothing to show yet."""
     if args.source == "steam" and args.lang:
         args.command_parser.error("--lang is for twitch and kick; Steam has no language")
     config = load_config()
-    db_path = home_path(config["paths"]["db"])
-    if not db_path.is_file():
-        print(f"No database yet at {db_path}. Run `radar setup` first.")
+    conn = open_existing_database(config)
+    if conn is None:
         return 1
-    conn = db.connect(db_path)
     try:
         sources = (args.source,) if args.source else show.TOP_SOURCES
         printed = show.show_latest(conn, config, sources, args.lang, args.n)
+    finally:
+        conn.close()
+    return 0 if printed else 1
+
+
+def run_trends(args: argparse.Namespace) -> int:
+    """Print the trend tables. Exit code 1 if there is nothing to show yet."""
+    if args.source == "steam" and args.lang:
+        args.command_parser.error("--lang is for twitch and kick; Steam has no language")
+    config = load_config()
+    conn = open_existing_database(config)
+    if conn is None:
+        return 1
+    try:
+        sources = (args.source,) if args.source else trends.SOURCES
+        printed = trends.show_trends(
+            conn, config, sources, args.lang, args.n, args.days, args.falling
+        )
     finally:
         conn.close()
     return 0 if printed else 1
@@ -112,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_status()
     if args.command == "schedule":
         return schedule.schedule_on(home()) if args.action == "on" else schedule.schedule_off()
+    if args.command == "trends":
+        return run_trends(args)
     return run_top(args)
 
 
