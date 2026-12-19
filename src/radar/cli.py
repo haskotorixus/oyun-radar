@@ -1,8 +1,10 @@
 """The `radar` command: one entry point for collecting and looking at the data.
 
+  radar setup                              folders, keys (.env), key check, database
   radar collect [options]                  run every source that is due (see collect.py)
   radar status                             last runs, problems, next runs, scheduled task
   radar top [SOURCE] [--lang CODE] [-n N]  top games of the newest snapshots in the database
+  radar schedule on|off                    register or remove the hourly Windows task
 
 Install it from the cloned repo with `uv tool install --editable .`, or from GitHub with
 `uv tool install git+https://github.com/haskotorixus/oyun-radar`. Settings, keys, data and logs
@@ -11,8 +13,8 @@ live in the home folder (see config.py). Inside the repo, `uv run radar ...` wor
 
 import argparse
 
-from radar import collect, db, schedule, show, status
-from radar.config import find_home, home_path, load_config
+from radar import collect, db, schedule, setup, show, status
+from radar.config import find_home, home, home_path, load_config
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,6 +23,15 @@ def build_parser() -> argparse.ArgumentParser:
         description="Oyun Radar: which games are rising on Twitch, Kick and Steam.",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    setup_parser = commands.add_parser(
+        "setup",
+        help="get ready to collect: folders, keys, key check, database",
+        description="Create the home folder, ask for the Twitch and Kick keys (hidden typing, "
+        "saved in .env), check them with one request each and create the database. "
+        "Safe to run again: Enter keeps every key that is already set.",
+    )
+    setup_parser.set_defaults(command_parser=setup_parser)
 
     collect_parser = commands.add_parser(
         "collect", help="run every source that is due", description=collect.DESCRIPTION
@@ -51,6 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
     top_parser.add_argument("-n", type=collect.positive_int, default=show.TOP_N, metavar="N",
                             help=f"rows per table (default: {show.TOP_N})")
     top_parser.set_defaults(command_parser=top_parser)
+
+    schedule_parser = commands.add_parser(
+        "schedule",
+        help="register or remove the hourly Windows task",
+        description=f'Register (on) or remove (off) the Task Scheduler task "{schedule.TASK_NAME}" '
+        "that runs `radar collect` every hour. Needs a terminal started as administrator; "
+        "without one, prints the PowerShell to paste into such a terminal.",
+    )
+    schedule_parser.add_argument("action", choices=("on", "off"))
+    schedule_parser.set_defaults(command_parser=schedule_parser)
     return parser
 
 
@@ -85,8 +106,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "collect":
         collect.check_arguments(args.command_parser, args)
         return collect.run(args)
+    if args.command == "setup":
+        return setup.run_setup()
     if args.command == "status":
         return run_status()
+    if args.command == "schedule":
+        return schedule.schedule_on(home()) if args.action == "on" else schedule.schedule_off()
     return run_top(args)
 
 
