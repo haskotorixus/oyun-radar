@@ -189,6 +189,41 @@ def last_ok_run_start(conn: sqlite3.Connection, source: str) -> str | None:
     return row[0]
 
 
+@dataclass(frozen=True)
+class RunRow:
+    run_id: int
+    started_at: str
+    finished_at: str | None
+    source: str
+    status: str
+    rows_written: int
+    error: str | None
+
+
+def last_run(conn: sqlite3.Connection, source: str, status: str) -> RunRow | None:
+    """The latest run of a source with this status ('ok', 'error' or 'skipped'), or None."""
+    row = conn.execute(
+        "SELECT run_id, started_at, finished_at, source, status, rows_written, error "
+        "FROM runs WHERE source = ? AND status = ? "
+        "ORDER BY started_at DESC, run_id DESC LIMIT 1",
+        (source, status),
+    ).fetchone()
+    return RunRow(*row) if row else None
+
+
+def last_call_time(conn: sqlite3.Connection) -> str | None:
+    """started_at of the newest row in `runs` (run or skipped), or None if there is none."""
+    return conn.execute("SELECT MAX(started_at) FROM runs").fetchone()[0]
+
+
+def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Number of rows in every table."""
+    return {
+        name: conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+        for name in list_tables(conn)
+    }
+
+
 # --- Twitch --------------------------------------------------------------------------------
 #
 # The write functions below do not commit. The caller wraps them in one `with conn:` block,

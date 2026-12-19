@@ -42,14 +42,19 @@ def installed_home() -> Path:
     return base / INSTALLED_HOME_NAME
 
 
-def home() -> Path:
-    """The folder that holds config.toml, .env, data/ and logs/ (see the module docstring)."""
+def find_home() -> tuple[Path, str]:
+    """The home folder and why it was chosen (for `radar status`)."""
     override = os.environ.get(HOME_ENV_VAR, "").strip()
     if override:
-        return Path(override).expanduser().resolve()
+        return Path(override).expanduser().resolve(), f"set by {HOME_ENV_VAR}"
     if is_source_checkout():
-        return SOURCE_ROOT
-    return installed_home()
+        return SOURCE_ROOT, "the cloned repo"
+    return installed_home(), "installed command"
+
+
+def home() -> Path:
+    """The folder that holds config.toml, .env, data/ and logs/ (see the module docstring)."""
+    return find_home()[0]
 
 
 def home_path(relative: str | Path) -> Path:

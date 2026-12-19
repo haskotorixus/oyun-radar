@@ -1,6 +1,7 @@
 """The `radar` command: one entry point for collecting and looking at the data.
 
   radar collect [options]                  run every source that is due (see collect.py)
+  radar status                             last runs, problems, next runs, scheduled task
   radar top [SOURCE] [--lang CODE] [-n N]  top games of the newest snapshots in the database
 
 Install it from the cloned repo with `uv tool install --editable .`, or from GitHub with
@@ -10,8 +11,8 @@ live in the home folder (see config.py). Inside the repo, `uv run radar ...` wor
 
 import argparse
 
-from radar import collect, db, show
-from radar.config import home_path, load_config
+from radar import collect, db, schedule, show, status
+from radar.config import find_home, home_path, load_config
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +27,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect.add_arguments(collect_parser)
     collect_parser.set_defaults(command_parser=collect_parser)
+
+    status_parser = commands.add_parser(
+        "status",
+        help="last runs, problems, next runs and the scheduled task",
+        description="Show whether the collector is doing its job: the last run of each source, "
+        "problems, when each source runs next and the state of the scheduled task. "
+        "Reads only; asks no API. Exit code 1 if a source has a problem.",
+    )
+    status_parser.set_defaults(command_parser=status_parser)
 
     top_parser = commands.add_parser(
         "top",
@@ -62,12 +72,21 @@ def run_top(args: argparse.Namespace) -> int:
     return 0 if printed else 1
 
 
+def run_status() -> int:
+    config = load_config()
+    return status.show_status(
+        config, find_home(), home_path(config["paths"]["db"]), schedule.task_info()
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     collect.replace_unprintable_output()
     args = build_parser().parse_args(argv)
     if args.command == "collect":
         collect.check_arguments(args.command_parser, args)
         return collect.run(args)
+    if args.command == "status":
+        return run_status()
     return run_top(args)
 
 
