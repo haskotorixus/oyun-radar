@@ -82,7 +82,7 @@ def run_top(args: argparse.Namespace) -> int:
     config = load_config()
     db_path = home_path(config["paths"]["db"])
     if not db_path.is_file():
-        print(f"No database yet at {db_path}. Run `radar collect` first.")
+        print(f"No database yet at {db_path}. Run `radar setup` first.")
         return 1
     conn = db.connect(db_path)
     try:

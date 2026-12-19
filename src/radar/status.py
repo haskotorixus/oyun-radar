@@ -115,7 +115,7 @@ def show_status(
     home_dir, why = home
     print(f"Home folder  {home_dir} ({why})")
     if not db_path.is_file():
-        print(f"Database     none yet at {db_path}. Run `radar collect` first.")
+        print(f"Database     none yet at {db_path}. Run `radar setup` first.")
         print_task(task)
         return 1
 
