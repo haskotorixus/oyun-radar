@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-SCHEMA_VERSION = 2  # 2: igdb_games and igdb_traits
+SCHEMA_VERSION = 3  # 2: igdb_games and igdb_traits; 3: llm_batches and complaint_* tables
 
 # Snapshot tables are not linked to `games` with foreign keys on purpose: raw data must be
 # writable before name/ID matching (IGDB step) has run. Composite primary keys stop the same
@@ -91,6 +91,63 @@ CREATE TABLE IF NOT EXISTS reviews (
     text             TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_reviews_app_created ON reviews (steam_appid, created_at);
+
+-- `radar complaints`: batches sent to the language model API (see complaints.py).
+CREATE TABLE IF NOT EXISTS llm_batches (
+    batch_id      TEXT    PRIMARY KEY,
+    created_at    TEXT    NOT NULL,
+    model         TEXT    NOT NULL,
+    period_start  TEXT    NOT NULL,  -- reviews written from here...
+    period_end    TEXT    NOT NULL,  -- ...up to here
+    requests      INTEGER NOT NULL,
+    estimated_usd REAL    NOT NULL,
+    status        TEXT    NOT NULL CHECK (status IN ('in_progress', 'ended')),
+    ended_at      TEXT,
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    cost_usd      REAL               -- from the token counts the API reported
+);
+
+-- One request (one game) of a batch.
+CREATE TABLE IF NOT EXISTS complaint_requests (
+    batch_id      TEXT    NOT NULL,
+    steam_appid   INTEGER NOT NULL,
+    chars         INTEGER NOT NULL,  -- characters sent (prompt and reviews), for estimates
+    status        TEXT    NOT NULL,  -- pending, ok, or why there is no answer
+    input_tokens  INTEGER,
+    output_tokens INTEGER,
+    error         TEXT,
+    PRIMARY KEY (batch_id, steam_appid)
+);
+
+-- The reviews a request sent, by the number they had in the prompt.
+CREATE TABLE IF NOT EXISTS complaint_inputs (
+    batch_id         TEXT    NOT NULL,
+    steam_appid      INTEGER NOT NULL,
+    number           INTEGER NOT NULL,
+    recommendationid TEXT    NOT NULL,
+    PRIMARY KEY (batch_id, steam_appid, number)
+);
+
+-- Complaint themes the model found in one game's reviews.
+CREATE TABLE IF NOT EXISTS complaint_themes (
+    theme_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id    TEXT    NOT NULL,
+    steam_appid INTEGER NOT NULL,
+    position    INTEGER NOT NULL,    -- the model's order, most common first
+    category    TEXT    NOT NULL,
+    label       TEXT    NOT NULL,
+    summary     TEXT    NOT NULL,
+    example     TEXT                 -- recommendationid of the clearest review
+);
+CREATE INDEX IF NOT EXISTS idx_complaint_themes_batch ON complaint_themes (batch_id, steam_appid);
+
+-- Which reviews make which complaint (a review can make several).
+CREATE TABLE IF NOT EXISTS complaint_theme_reviews (
+    theme_id         INTEGER NOT NULL,
+    recommendationid TEXT    NOT NULL,
+    PRIMARY KEY (theme_id, recommendationid)
+);
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -909,3 +966,271 @@ def latest_steam_tags(conn: sqlite3.Connection) -> dict[int, str]:
         """
     )
     return dict(rows)
+
+
+# --- Complaint analysis (`radar complaints`) -----------------------------------------------
+
+
+@dataclass(frozen=True)
+class NegativeReview:
+    recommendationid: str
+    steam_appid: int
+    created_at: str
+    language: str
+    playtime_hours: float | None
+    text: str
+
+
+def negative_reviews(
+    conn: sqlite3.Connection, start: str, end: str, min_chars: int
+) -> list[NegativeReview]:
+    """Negative reviews written in [start, end) with at least `min_chars` characters of text,
+    per app newest first."""
+    rows = conn.execute(
+        "SELECT recommendationid, steam_appid, created_at, language, playtime_hours, text "
+        "FROM reviews WHERE voted_up = 0 AND created_at >= ? AND created_at < ? "
+        "AND length(trim(text)) >= ? ORDER BY steam_appid, created_at DESC, recommendationid",
+        (start, end, min_chars),
+    ).fetchall()
+    return [NegativeReview(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class LlmBatchRow:
+    batch_id: str
+    created_at: str
+    model: str
+    period_start: str
+    period_end: str
+    requests: int
+    estimated_usd: float
+    status: str  # 'in_progress' or 'ended'
+    ended_at: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+
+
+BATCH_COLUMNS = (
+    "batch_id, created_at, model, period_start, period_end, requests, estimated_usd, status, "
+    "ended_at, input_tokens, output_tokens, cost_usd"
+)
+
+
+def save_sent_batch(
+    conn: sqlite3.Connection,
+    batch: LlmBatchRow,
+    requests: list[tuple[int, int]],
+    inputs: list[tuple[int, int, str]],
+) -> None:
+    """Store a batch the API accepted: its requests as (steam_appid, chars) and the reviews they
+    sent as (steam_appid, number, recommendationid)."""
+    conn.execute(
+        f"INSERT INTO llm_batches ({BATCH_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (batch.batch_id, batch.created_at, batch.model, batch.period_start, batch.period_end,
+         batch.requests, batch.estimated_usd, batch.status, batch.ended_at, batch.input_tokens,
+         batch.output_tokens, batch.cost_usd),
+    )
+    conn.executemany(
+        "INSERT INTO complaint_requests (batch_id, steam_appid, chars, status) "
+        "VALUES (?, ?, ?, 'pending')",
+        [(batch.batch_id, appid, chars) for appid, chars in requests],
+    )
+    conn.executemany(
+        "INSERT INTO complaint_inputs (batch_id, steam_appid, number, recommendationid) "
+        "VALUES (?, ?, ?, ?)",
+        [(batch.batch_id, appid, number, rid) for appid, number, rid in inputs],
+    )
+
+
+def newest_batch(conn: sqlite3.Connection, status: str | None = None) -> LlmBatchRow | None:
+    """The batch sent last (with this status), or None."""
+    where, params = ("WHERE status = ?", (status,)) if status else ("", ())
+    row = conn.execute(
+        f"SELECT {BATCH_COLUMNS} FROM llm_batches {where} "
+        "ORDER BY created_at DESC, batch_id DESC LIMIT 1",
+        params,
+    ).fetchone()
+    return LlmBatchRow(*row) if row else None
+
+
+def month_spending(conn: sqlite3.Connection, month: str) -> float:
+    """US dollars of the batches sent in a month ('YYYY-MM', UTC): the reported cost of ended
+    batches, the estimate of ones still in progress."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(COALESCE(cost_usd, estimated_usd)), 0) FROM llm_batches "
+        "WHERE substr(created_at, 1, 7) = ?",
+        (month,),
+    ).fetchone()
+    return row[0]
+
+
+def complaint_inputs(conn: sqlite3.Connection, batch_id: str) -> dict[int, dict[int, str]]:
+    """steam_appid -> number in the prompt -> recommendationid, for one batch."""
+    sent: dict[int, dict[int, str]] = {}
+    for appid, number, rid in conn.execute(
+        "SELECT steam_appid, number, recommendationid FROM complaint_inputs WHERE batch_id = ?",
+        (batch_id,),
+    ):
+        sent.setdefault(appid, {})[number] = rid
+    return sent
+
+
+@dataclass(frozen=True)
+class RequestOutcome:
+    steam_appid: int
+    status: str  # 'ok' or why there is no answer
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ThemeRow:
+    steam_appid: int
+    position: int
+    category: str
+    label: str
+    summary: str
+    example: str | None
+    reviews: list[str]  # recommendationid
+
+
+def save_batch_results(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    ended_at: str,
+    outcomes: list[RequestOutcome],
+    themes: list[ThemeRow],
+    cost_usd: float,
+) -> None:
+    """Store the answers of an ended batch and close it."""
+    conn.executemany(
+        "UPDATE complaint_requests SET status = ?, input_tokens = ?, output_tokens = ?, "
+        "error = ? WHERE batch_id = ? AND steam_appid = ?",
+        [(o.status, o.input_tokens, o.output_tokens, o.error, batch_id, o.steam_appid)
+         for o in outcomes],
+    )
+    for theme in themes:
+        theme_id = conn.execute(
+            "INSERT INTO complaint_themes (batch_id, steam_appid, position, category, label, "
+            "summary, example) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (batch_id, theme.steam_appid, theme.position, theme.category, theme.label,
+             theme.summary, theme.example),
+        ).lastrowid
+        conn.executemany(
+            "INSERT OR IGNORE INTO complaint_theme_reviews (theme_id, recommendationid) "
+            "VALUES (?, ?)",
+            [(theme_id, rid) for rid in theme.reviews],
+        )
+    conn.execute(
+        "UPDATE llm_batches SET status = 'ended', ended_at = ?, input_tokens = ?, "
+        "output_tokens = ?, cost_usd = ? WHERE batch_id = ?",
+        (ended_at, sum(o.input_tokens or 0 for o in outcomes),
+         sum(o.output_tokens or 0 for o in outcomes), cost_usd, batch_id),
+    )
+
+
+@dataclass(frozen=True)
+class TokenHistory:
+    requests: int
+    chars: int
+    input_tokens: int
+    output_tokens: int
+
+
+def token_history(conn: sqlite3.Connection) -> TokenHistory | None:
+    """Characters sent and tokens used by every answered request so far (None if none yet)."""
+    row = conn.execute(
+        "SELECT COUNT(*), SUM(chars), SUM(input_tokens), SUM(output_tokens) "
+        "FROM complaint_requests WHERE status = 'ok' AND input_tokens > 0"
+    ).fetchone()
+    return TokenHistory(*row) if row[0] else None
+
+
+@dataclass(frozen=True)
+class AnalysedGame:
+    steam_appid: int
+    status: str
+    reviews: int  # reviews sent
+    local_reviews: int  # of them in the local language
+
+
+def analysed_games(
+    conn: sqlite3.Connection, batch_id: str, local_language: str
+) -> list[AnalysedGame]:
+    """Every request of a batch with how many reviews it sent, most reviews first."""
+    rows = conn.execute(
+        "SELECT q.steam_appid, q.status, COUNT(i.number), COALESCE(SUM(r.language = ?), 0) "
+        "FROM complaint_requests q "
+        "LEFT JOIN complaint_inputs i ON i.batch_id = q.batch_id AND i.steam_appid = q.steam_appid "
+        "LEFT JOIN reviews r ON r.recommendationid = i.recommendationid "
+        "WHERE q.batch_id = ? GROUP BY q.steam_appid ORDER BY COUNT(i.number) DESC, q.steam_appid",
+        (local_language, batch_id),
+    ).fetchall()
+    return [AnalysedGame(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class ThemeCount:
+    steam_appid: int
+    position: int
+    category: str
+    label: str
+    summary: str
+    example: str | None
+    reviews: int
+    local_reviews: int
+
+
+def theme_counts(conn: sqlite3.Connection, batch_id: str, local_language: str) -> list[ThemeCount]:
+    """Every theme of a batch with how many reviews (and local-language reviews) make it."""
+    rows = conn.execute(
+        "SELECT t.steam_appid, t.position, t.category, t.label, t.summary, t.example, "
+        "COUNT(tr.recommendationid), COALESCE(SUM(r.language = ?), 0) "
+        "FROM complaint_themes t "
+        "LEFT JOIN complaint_theme_reviews tr ON tr.theme_id = t.theme_id "
+        "LEFT JOIN reviews r ON r.recommendationid = tr.recommendationid "
+        "WHERE t.batch_id = ? GROUP BY t.theme_id ORDER BY t.steam_appid, t.position",
+        (local_language, batch_id),
+    ).fetchall()
+    return [ThemeCount(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class CategoryCount:
+    category: str
+    games: int
+    reviews: int  # distinct reviews: one making two complaints of a category counts once
+    local_reviews: int
+
+
+def category_counts(
+    conn: sqlite3.Connection, batch_id: str, local_language: str
+) -> list[CategoryCount]:
+    """Per complaint category: in how many games it came up and how many reviews make it."""
+    rows = conn.execute(
+        "SELECT t.category, COUNT(DISTINCT t.steam_appid), COUNT(DISTINCT tr.recommendationid), "
+        "COUNT(DISTINCT CASE WHEN r.language = ? THEN tr.recommendationid END) "
+        "FROM complaint_themes t "
+        "JOIN complaint_theme_reviews tr ON tr.theme_id = t.theme_id "
+        "JOIN reviews r ON r.recommendationid = tr.recommendationid "
+        "WHERE t.batch_id = ? GROUP BY t.category ORDER BY COUNT(DISTINCT tr.recommendationid) "
+        "DESC, t.category",
+        (local_language, batch_id),
+    ).fetchall()
+    return [CategoryCount(*row) for row in rows]
+
+
+def review_texts(conn: sqlite3.Connection, ids: list[str]) -> dict[str, NegativeReview]:
+    """Stored reviews by recommendationid (ids not stored are left out)."""
+    found: dict[str, NegativeReview] = {}
+    for start in range(0, len(ids), 500):  # SQLite limits the number of ? in one query
+        chunk = ids[start:start + 500]
+        rows = conn.execute(
+            "SELECT recommendationid, steam_appid, created_at, language, playtime_hours, text "
+            f"FROM reviews WHERE recommendationid IN ({', '.join('?' * len(chunk))})",
+            chunk,
+        ).fetchall()
+        found.update((row[0], NegativeReview(*row)) for row in rows)
+    return found

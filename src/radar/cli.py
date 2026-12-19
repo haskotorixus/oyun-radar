@@ -6,6 +6,7 @@
   radar top [SOURCE] [--lang CODE] [-n N]  top games of the newest snapshots in the database
   radar trends [SOURCE] [--days D] [...]   biggest gains: last D days vs the D days before
   radar genres [--by KIND] [--sort COL]    audience by genre, theme, mode, perspective or tag
+  radar complaints [show|run] [...]        what players complain about in negative reviews
   radar schedule on|off                    register or remove the hourly Windows task
 
 Install it from the cloned repo with `uv tool install --editable .`, or from GitHub with
@@ -16,7 +17,7 @@ live in the home folder (see config.py). Inside the repo, `uv run radar ...` wor
 import argparse
 import sqlite3
 
-from radar import collect, db, genres, schedule, setup, show, status, trends
+from radar import collect, complaints, db, genres, schedule, setup, show, status, trends
 from radar.config import find_home, home, home_path, load_config
 
 
@@ -112,6 +113,37 @@ def build_parser() -> argparse.ArgumentParser:
                                help=f"rows (default: {genres.TOP_N})")
     genres_parser.set_defaults(command_parser=genres_parser)
 
+    complaints_parser = commands.add_parser(
+        "complaints",
+        help="what players complain about in negative Steam reviews (language model API)",
+        description="show (the default) prints the newest results; asks no API. run picks "
+        "the negative Steam reviews of the last days, estimates the cost, and sends one "
+        "batch to the language model API if the monthly budget in config.toml allows it; "
+        "run again later to collect the answers. The model only names the complaints and "
+        "lists which reviews make them: every count comes from the database.",
+    )
+    complaints_parser.add_argument("action", nargs="?", choices=complaints.ACTIONS,
+                                   default="show", help="show or run (default: show)")
+    complaints_parser.add_argument("--dry-run", action="store_true",
+                                   help="run: show what would be sent and the estimated cost, "
+                                   "send nothing")
+    complaints_parser.add_argument("--limit", type=collect.positive_int, metavar="N",
+                                   help="run: send only the N games with the most reviews")
+    complaints_parser.add_argument("--force", action="store_true",
+                                   help="run: send even if the last batch is less than "
+                                   "min_days_between_runs old (the budget still applies)")
+    complaints_parser.add_argument("--wait", type=float, metavar="MIN",
+                                   default=complaints.DEFAULT_WAIT_MINUTES,
+                                   help="run: minutes to wait for the answers "
+                                   f"(default: {complaints.DEFAULT_WAIT_MINUTES:g})")
+    complaints_parser.add_argument("-n", type=collect.positive_int, metavar="N",
+                                   default=complaints.SHOW_GAMES,
+                                   help=f"show: games to list (default: {complaints.SHOW_GAMES})")
+    complaints_parser.add_argument("--game", metavar="NAME",
+                                   help="show: every theme of the games whose name contains "
+                                   "NAME")
+    complaints_parser.set_defaults(command_parser=complaints_parser)
+
     schedule_parser = commands.add_parser(
         "schedule",
         help="register or remove the hourly Windows task",
@@ -182,6 +214,32 @@ def run_genres(args: argparse.Namespace) -> int:
     return 0 if shown else 1
 
 
+def run_complaints(args: argparse.Namespace) -> int:
+    """`radar complaints show|run`; see complaints.py."""
+    run_only = ("--dry-run", args.dry_run), ("--limit", args.limit), ("--force", args.force)
+    if args.action == "show":
+        used = [flag for flag, value in run_only if value]
+        if used:
+            args.command_parser.error(f"{', '.join(used)} only go with `run`")
+    elif args.game:
+        args.command_parser.error("--game only goes with `show`")
+    config = load_config()
+    conn = open_existing_database(config)
+    if conn is None:
+        return 1
+    try:
+        db.init_db(conn)  # adds the complaint tables to a database made by an older version
+        if args.action == "run":
+            return complaints.run_complaints(
+                conn, config, dry_run=args.dry_run, limit=args.limit, force=args.force,
+                wait_minutes=args.wait,
+            )
+        shown = complaints.show_complaints(conn, config, args.n, args.game)
+    finally:
+        conn.close()
+    return 0 if shown else 1
+
+
 def run_status() -> int:
     config = load_config()
     return status.show_status(
@@ -205,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_trends(args)
     if args.command == "genres":
         return run_genres(args)
+    if args.command == "complaints":
+        return run_complaints(args)
     return run_top(args)
 
 

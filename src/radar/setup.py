@@ -2,9 +2,11 @@
 
 1. Folders: creates the home folder with data/ and logs/, and copies the default config.toml
    into it when it has none.
-2. Keys: asks for the Twitch and Kick keys and saves them in .env. Typing is hidden, Enter keeps
-   a key that is already set, and no key is ever printed or logged.
-3. Check: one small request to Twitch and one to Kick show whether the keys work.
+2. Keys: asks for the Twitch and Kick keys, and (optional, for `radar complaints`) the language
+   model's id and API key, and saves them in .env. Typing is hidden, Enter keeps a key that is
+   already set, and no key is ever printed or logged.
+3. Check: one small request each shows whether the keys work (the language model check is a
+   free model lookup that uses no tokens).
 4. Database: creates data/radar.db with its tables.
 Then it explains `radar schedule on`, or runs it when the terminal is an administrator one.
 """
@@ -22,7 +24,7 @@ from typing import Any
 import httpx
 from dotenv import dotenv_values, set_key
 
-from radar import collect, config as radar_config, schedule
+from radar import collect, config as radar_config, llm, schedule
 from radar.http import make_client
 from radar.sources import kick, twitch
 
@@ -47,20 +49,29 @@ def try_kick(
     client.get(kick.LIVESTREAMS_URL, {"language_code": config["kick"]["language"], "limit": 1})
 
 
+def try_llm(http_client: httpx.Client, model: str, api_key: str, config: dict[str, Any]) -> None:
+    llm.LlmClient(http_client, api_key, max_retries=1, sleep=lambda _: None).check_model(model)
+
+
 @dataclass(frozen=True)
 class Platform:
     name: str
     id_var: str
     secret_var: str
-    where: str  # where to create the app
+    hint: str  # where the keys come from
     try_keys: Callable[[httpx.Client, str, str, dict[str, Any]], None]
+    optional: bool = False  # setup succeeds without it
 
 
 PLATFORMS = (
     Platform("Twitch", "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET",
-             "https://dev.twitch.tv/console (IGDB uses the same keys)", try_twitch),
+             "create an app at https://dev.twitch.tv/console (IGDB uses the same keys)",
+             try_twitch),
     Platform("Kick", "KICK_CLIENT_ID", "KICK_CLIENT_SECRET",
-             "Kick's developer settings (an app with the client credentials flow)", try_kick),
+             "create an app in Kick's developer settings (client credentials flow)", try_kick),
+    Platform("Language model", llm.MODEL_VAR, llm.KEY_VAR,
+             "optional, only `radar complaints run` needs it: the model id you chose and an "
+             "API key from https://console.anthropic.com/settings/keys", try_llm, optional=True),
 )
 KEY_NAMES = tuple(name for p in PLATFORMS for name in (p.id_var, p.secret_var))
 
@@ -94,7 +105,7 @@ def save_keys(env_file: Path, ask_secret: Callable[[str], str]) -> int:
     current = dotenv_values(env_file) if env_file.is_file() else {}
     changed = 0
     for platform in PLATFORMS:
-        print(f"  {platform.name}: create an app at {platform.where}")
+        print(f"  {platform.name}: {platform.hint}")
         for name in (platform.id_var, platform.secret_var):
             value = ask_key(name, bool(current.get(name)), ask_secret)
             if value is None or value == current.get(name):
@@ -121,16 +132,21 @@ def effective_keys(env_file: Path) -> dict[str, str]:
 def check_platform(platform: Platform, keys: dict[str, str], config: dict[str, Any]) -> str:
     """'ok', or what went wrong, in one line that never contains a key."""
     client_id, secret = keys.get(platform.id_var), keys.get(platform.secret_var)
+    if platform.optional and not client_id and not secret:
+        return NOT_SET
     if not client_id or not secret:
         return f"not checked: {platform.id_var} and {platform.secret_var} are both needed"
     try:
         with make_client(config) as http_client:
             platform.try_keys(http_client, client_id, secret, config)
-    except (twitch.TwitchAuthError, kick.KickAuthError) as exc:
+    except (twitch.TwitchAuthError, kick.KickAuthError, llm.LlmError) as exc:
         return f"rejected: {exc}"
     except httpx.HTTPError as exc:
         return f"could not be checked: {collect.describe_error(exc)}"
     return "ok"
+
+
+NOT_SET = "not set (optional)"
 
 
 def ask_yes(question: str, ask: Callable[[str], str]) -> bool:
@@ -191,4 +207,6 @@ def run_setup(
     else:
         print("  radar schedule on    collect every hour on its own "
               "(in a terminal started as administrator)")
-    return 0 if all(result == "ok" for result in results.values()) else 1
+    optional = {p.name for p in PLATFORMS if p.optional}
+    return 0 if all(result == "ok" or (name in optional and result == NOT_SET)
+                    for name, result in results.items()) else 1

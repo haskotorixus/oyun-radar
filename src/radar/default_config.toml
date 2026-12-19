@@ -67,6 +67,32 @@ request_interval_seconds = 1.0
 # are left out of the gain and loss lists; at that size the ups and downs are mostly noise.
 min_average = 100
 
+[complaints]
+# `radar complaints run`: what players complain about, read from negative Steam reviews by a
+# language model. Its id and API key go in .env (LLM_MODEL, LLM_API_KEY), nowhere else.
+# Reviews written in the last this many days are read.
+days = 7
+# Games with fewer negative reviews (of at least min_review_chars characters) are skipped.
+min_negative_reviews = 5
+# Newest reviews sent per game; reviews in the local language (the [steam] review_languages
+# entry besides "all") come first, up to max_local_reviews_per_game.
+max_reviews_per_game = 60
+max_local_reviews_per_game = 30
+# Shorter reviews ("bad", "no") say nothing concrete; longer ones are cut.
+min_review_chars = 20
+max_review_chars = 1000
+# Upper limit of the answer per game, the model's thinking included.
+max_output_tokens = 8000
+# How much the model thinks: "low" is enough for sorting complaints. "" leaves the default.
+effort = "low"
+# The model's list price in US dollars per million tokens (the batch API costs half of it).
+input_usd_per_million = 0.0
+output_usd_per_million = 0.0
+# No batch is sent when this month's spending plus the estimate would pass this (US dollars).
+monthly_budget_usd = 0.0
+# A new batch is sent at most this often (`--force` overrides it, the budget still applies).
+min_days_between_runs = 6
+
 [non_game_categories]
 # Categories that are stored in raw data but excluded from game analysis (is_game = 0).
 # Matched by name, not by ID.

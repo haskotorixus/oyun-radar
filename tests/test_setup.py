@@ -10,7 +10,10 @@ KEYS = {
     "TWITCH_CLIENT_SECRET": "test-twitch-secret",
     "KICK_CLIENT_ID": "test-kick-id",
     "KICK_CLIENT_SECRET": "test-kick-secret",
+    "LLM_MODEL": "test-model",
+    "LLM_API_KEY": "test-llm-key",
 }
+SKIP_ALL = [""] * len(KEYS)
 
 
 @pytest.fixture
@@ -50,7 +53,7 @@ def test_setup_from_scratch(home, capsys):
         assert f"{name}={value}\n" in env
         assert value not in out  # never printed
     assert seen == KEYS  # the check uses what was saved
-    assert "4 key(s) saved" in out and "radar schedule on" in out
+    assert "6 key(s) saved" in out and "radar schedule on" in out
 
 
 def test_setup_again_keeps_every_key_on_enter(home, capsys):
@@ -58,7 +61,7 @@ def test_setup_again_keeps_every_key_on_enter(home, capsys):
     before = (home / ".env").read_bytes()
     capsys.readouterr()
 
-    assert run(answers("", "", "", "")) == 0
+    assert run(answers(*SKIP_ALL)) == 0
     out = capsys.readouterr().out
     assert (home / ".env").read_bytes() == before
     assert ".env not changed" in out and "kept" in out
@@ -67,7 +70,7 @@ def test_setup_again_keeps_every_key_on_enter(home, capsys):
 
 def test_setup_changes_one_key_and_keeps_the_others(home):
     run(answers(*KEYS.values()))
-    run(answers("", "new-twitch-secret", "", ""))
+    run(answers("", "new-twitch-secret", "", "", "", ""))
     env = (home / ".env").read_text(encoding="utf-8")
     assert "TWITCH_CLIENT_SECRET=new-twitch-secret\n" in env
     assert "TWITCH_CLIENT_ID=test-twitch-id\n" in env
@@ -75,7 +78,7 @@ def test_setup_changes_one_key_and_keeps_the_others(home):
 
 
 def test_setup_asks_again_for_a_value_that_is_not_a_key(home, capsys):
-    run(answers("has a space", '"quoted"', "good-id", "", "", ""))
+    run(answers("has a space", '"quoted"', "good-id", "", "", "", "", ""))
     assert "TWITCH_CLIENT_ID=good-id\n" in (home / ".env").read_text(encoding="utf-8")
     assert "does not look like a key" in capsys.readouterr().out
 
@@ -83,7 +86,7 @@ def test_setup_asks_again_for_a_value_that_is_not_a_key(home, capsys):
 def test_setup_keeps_an_existing_config(home):
     (home / "config.toml").write_text(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8") + "\n# mine\n",
                                       encoding="utf-8")
-    run(answers("", "", "", ""))
+    run(answers(*SKIP_ALL))
     assert (home / "config.toml").read_text(encoding="utf-8").endswith("# mine\n")
 
 
@@ -97,7 +100,7 @@ def test_setup_exit_code_1_when_a_check_fails(home, capsys):
 
 def test_setup_offers_the_task_in_an_administrator_terminal(home):
     turned_on = []
-    run(answers("", "", "", ""), admin=True, turn_on_schedule=turned_on.append)
+    run(answers(*SKIP_ALL), admin=True, turn_on_schedule=turned_on.append)
     assert turned_on == [home.resolve()]
 
 
@@ -136,6 +139,31 @@ def test_check_without_a_network(monkeypatch):
     fake_http(monkeypatch, handler)
     result = setup.check_platform(setup.PLATFORMS[0], KEYS, load_config())
     assert result.startswith("could not be checked: ConnectError")
+
+
+def test_the_language_model_is_optional(home, capsys):
+    def check(platform, keys, config):  # Twitch and Kick pass; the real check for the rest
+        return setup.check_platform(platform, keys, config) if platform.optional else "ok"
+
+    assert run(answers(*list(KEYS.values())[:4], "", ""), check) == 0
+    assert "Language model: not set (optional)" in capsys.readouterr().out
+
+
+def test_check_language_model_ok_and_unknown_model(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/v1/models/test-model":
+            return httpx.Response(200, json={"id": "test-model"})
+        return httpx.Response(404, json={"error": {"message": "model: other-model not found"}})
+
+    fake_http(monkeypatch, handler)
+    llm_platform = setup.PLATFORMS[2]
+    assert setup.check_platform(llm_platform, KEYS, load_config()) == "ok"
+    assert seen[0].headers["x-api-key"] == KEYS["LLM_API_KEY"]
+    result = setup.check_platform(llm_platform, dict(KEYS, LLM_MODEL="other-model"), load_config())
+    assert result == "rejected: LLM_MODEL is not a model id this key can use (HTTP 404)"
 
 
 def test_check_needs_both_keys():

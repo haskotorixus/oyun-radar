@@ -5,10 +5,15 @@ import pytest
 from radar import db
 
 EXPECTED_TABLES = [
+    "complaint_inputs",
+    "complaint_requests",
+    "complaint_theme_reviews",
+    "complaint_themes",
     "games",
     "igdb_games",
     "igdb_traits",
     "kick_snapshots",
+    "llm_batches",
     "reviews",
     "runs",
     "steam_snapshots",

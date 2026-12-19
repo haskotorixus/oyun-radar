@@ -154,6 +154,7 @@ is already set, and each pair is checked with one small request. You can also co
 |---|---|
 | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | Create an application in the [Twitch developer console](https://dev.twitch.tv/console). IGDB uses the same credentials. |
 | `KICK_CLIENT_ID`, `KICK_CLIENT_SECRET` | Create an application in Kick's developer settings. |
+| `LLM_MODEL`, `LLM_API_KEY` | Optional, only for [complaint analysis](#-complaint-analysis): the language model's id and an API key from the [provider's console](https://console.anthropic.com/settings/keys). Checked with a free model lookup that uses no tokens. |
 
 Steam and SteamSpy need no keys.
 
@@ -187,6 +188,8 @@ new home folder; edit that copy to change limits, languages and name mappings.
 | `radar top [twitch\|kick\|steam] [--lang tr] [-n 20]` | Top games of the newest snapshots, read from the database (no API calls). |
 | `radar trends [twitch\|kick\|steam] [--lang tr] [--days 7] [--falling] [-n 20]` | Biggest gains (or with `--falling`, losses) in average audience per game: the last 7 days against the 7 days before (no API calls). A snapshot a game is missing from counts as 0; games below `min_average` in `config.toml` are left out. Until both periods have snapshots, it shows the most watched games instead. |
 | `radar genres [--by genre\|theme\|mode\|perspective\|tag] [--sort global\|local\|steam] [--rising] [--days 7]` | Average audience per genre (or IGDB theme, game mode, player perspective, or Steam tag): Twitch all languages, Twitch + Kick in Turkish, and Steam players, each with its share and its change against the 7 days before. A game counts in each of its genres; `--rising` orders by the largest gain in percent. |
+| `radar complaints [-n 10] [--game NAME]` | What players complain about, from the newest [complaint analysis](#-complaint-analysis): complaint categories across all games, then the top themes of each game with counts, the Turkish share and a quote (no API calls). |
+| `radar complaints run [--dry-run] [--limit N]` | Sends the negative reviews of the last 7 days to the language model API as one batch, then waits up to 15 minutes (`--wait`) for the answers; run it again later to collect them. `--dry-run` shows what would be sent and the estimated cost, and sends nothing. |
 | `radar schedule on` / `off` | Registers or removes the hourly task (see [Scheduling](#-scheduling)). |
 | `uv run pytest` | Runs the tests, in a clone (no network needed). |
 
@@ -433,6 +436,31 @@ with their votes (JSON, most votes first). It prints the top 10 games by estimat
 
 </details>
 
+## 💬 Complaint analysis
+
+`radar complaints run` reads the negative Steam reviews written in the last 7 days and asks a
+language model what the players complain about. It is optional: everything else works without
+it, and it sends nothing until its prices and a monthly budget are set in `config.toml`.
+
+- **What is sent.** Games with at least 5 negative reviews of 20 characters or more. Per game
+  the 60 newest, Turkish ones first (up to 30), each cut at 1,000 characters. One request per
+  game, all in one batch: the batch API costs half the normal price and answers within 24
+  hours, usually within one.
+- **What the model does, and what it does not.** Per game it names up to 8 complaint themes,
+  each with a category from a fixed list (servers, cheating, monetization, performance...), and
+  lists the numbers of the reviews that make each complaint. It does not count anything: every
+  count and share is worked out from those lists, and quotes are taken from the stored
+  reviews.
+- **Cost control.** `--dry-run` prints the plan and the estimated cost and sends nothing. A
+  batch is sent only if this month's spending plus the estimate stays within
+  `monthly_budget_usd`, and at most every 6 days (`--force` skips the wait, not the budget).
+  Estimates learn from the token counts of earlier runs. The model id lives only in `.env`;
+  its prices, the budget and the limits above are in `config.toml` under `[complaints]`.
+
+> [!NOTE]
+> The language model API is billed per token. Nothing is sent while `monthly_budget_usd` is 0,
+> the default. A spend limit on the API workspace is a good second safety net.
+
 ## 🗄️ Database
 
 Everything lives in one SQLite file, `data/radar.db` in the home folder.
@@ -447,6 +475,11 @@ Everything lives in one SQLite file, `data/radar.db` in the home folder.
 | `igdb_games` | IGDB game: first release date, when IGDB was last asked |
 | `igdb_traits` | IGDB game and genre, theme, game mode or player perspective |
 | `reviews` | Steam review: time, language, thumbs up or down, playtime, text |
+| `llm_batches` | batch sent to the language model API: period, requests, estimated and real cost |
+| `complaint_requests` | game per batch: answer status, tokens used |
+| `complaint_inputs` | review sent in a request, by its number in the prompt |
+| `complaint_themes` | complaint theme of a game: category, label, one-sentence summary, example review |
+| `complaint_theme_reviews` | review that makes a complaint |
 | `runs` | source per call: start, end, status, rows written, error |
 
 ## 🛣️ Roadmap
