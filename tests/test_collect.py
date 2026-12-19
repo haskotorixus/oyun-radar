@@ -174,7 +174,31 @@ def test_describe_error_drops_query_strings_and_keeps_one_line():
 
 def test_sources_run_in_the_planned_order():
     assert [s.name for s in collect.SOURCES] == [
-        "twitch", "kick", "igdb", "steam", "reviews", "steamspy"]
+        "twitch", "kick", "igdb", "steam", "reviews", "steamspy", "report"]
+
+
+def test_the_report_is_due_from_monday_midnight_without_grace(conn):
+    source = collect.SOURCE_BY_NAME["report"]
+    assert collect.grace_of(source, CONFIG) == timedelta(0)
+    assert collect.grace_of(collect.SOURCE_BY_NAME["twitch"], CONFIG) == timedelta(minutes=15)
+    assert collect.next_due_time(conn, source, CONFIG) is None  # never ran: due now
+    db.finish_run(conn, db.start_run(conn, "report", START.isoformat()), START.isoformat(),
+                  "ok", 1)
+    # START is Saturday 19 December: due again at Monday 21 December 00:00, local time.
+    monday = datetime(2026, 12, 21).astimezone(UTC)
+    assert collect.next_due_time(conn, source, CONFIG) == monday
+
+    calls = []
+    weekly = collect.Source("report", collect.weekly, lambda c, cfg, o: calls.append(1) or 1,
+                            lambda result: result, lambda c, cfg, r: None,
+                            due_after=source.due_after, grace=False)
+    clock = Clock(monday - timedelta(minutes=10))  # inside twitch's grace, not the report's
+    assert [o.status for o in collect.run_sources(conn, CONFIG, [weekly], clock=clock,
+                                                  timer=lambda: 0.0)] == ["skipped"]
+    clock.advance(minutes=10)
+    assert [o.status for o in collect.run_sources(conn, CONFIG, [weekly], clock=clock,
+                                                  timer=lambda: 0.0)] == ["ok"]
+    assert calls == [1]
 
 
 @pytest.mark.parametrize(

@@ -37,7 +37,7 @@
 
 ## 🎯 Why
 
-The long-term goal is a weekly report that answers three questions:
+A weekly report that answers three questions:
 
 | | Question |
 |---|---|
@@ -49,9 +49,10 @@ There is a special focus on **Turkey** 🇹🇷 (Turkish-language streams and Tu
 alongside the global picture.
 
 > [!NOTE]
-> **Status:** Phase 1 (collector + SQLite) is built: every source is collected, games are
-> linked across platforms, Windows Task Scheduler runs it every hour, and one `radar` command
-> sets it up and shows what it found. Phase 2 (analysis and the weekly report) comes next.
+> **Status:** Phase 1 (collector + SQLite) and Phase 2 (analysis and the weekly report) are
+> built: every source is collected and linked across platforms every hour, `radar trends` and
+> `radar genres` show what is rising, and a Markdown report is written every Monday. The
+> complaint analysis is ready but optional, as it uses a paid language model API.
 
 ## 📡 What it collects
 
@@ -87,6 +88,9 @@ flowchart LR
     RV --> DB
     SS --> DB
     C -.-> LOG["runs table<br/>+ logs/"]
+    C -- "Mondays" --> RP["Weekly report"]
+    DB --> RP
+    RP --> MD["reports/<br/>YYYY-Www.md"]
 
     classDef twitch fill:#9146FF,stroke:#9146FF,color:#fff
     classDef kick fill:#53FC18,stroke:#53FC18,color:#000
@@ -100,12 +104,13 @@ flowchart LR
     class IG igdb
     class SP,RV steam
     class SS spy
-    class TS,C core
-    class DB,LOG store
+    class TS,C,RP core
+    class DB,LOG,MD store
 ```
 
 - Sources run in this order: Twitch → Kick → IGDB linking (so new Kick categories get linked) →
-  Steam players (so newly found Steam apps are measured) → Steam reviews → SteamSpy.
+  Steam players (so newly found Steam apps are measured) → Steam reviews → SteamSpy. Last
+  comes the [weekly report](#-weekly-report), once a week, read from the database.
 - **Each source is independent.** If one fails (after up to 3 retries for 429 and 5xx), the
   error is logged and recorded, nothing of that source is written, and the next one still runs.
 - **One transaction per source:** a source's data is saved completely or not at all.
@@ -184,13 +189,13 @@ new home folder; edit that copy to change limits, languages and name mappings.
 | `radar collect --source NAME` | Runs one source now and prints its top-10 tables. `NAME` is `twitch`, `kick`, `igdb`, `steam`, `reviews` or `steamspy`. |
 | `radar collect --source twitch --max-pages 2` | Quick Twitch test: 2 pages of streams per game. |
 | `radar collect --source reviews --max-apps 15` | Quick review test: the first 15 Steam apps. |
-| `radar status` | For each source: state, last success, when it runs next, last error. Also the database size and the scheduled task's last result. Exit code 1 if a source has a problem. |
+| `radar status` | For each source: state, last success, when it runs next, last error. Also the database size, the newest report and the scheduled task's last result. Exit code 1 if a source has a problem. |
 | `radar top [twitch\|kick\|steam] [--lang tr] [-n 20]` | Top games of the newest snapshots, read from the database (no API calls). |
 | `radar trends [twitch\|kick\|steam] [--lang tr] [--days 7] [--falling] [-n 20]` | Biggest gains (or with `--falling`, losses) in average audience per game: the last 7 days against the 7 days before (no API calls). A snapshot a game is missing from counts as 0; games below `min_average` in `config.toml` are left out. Until both periods have snapshots, it shows the most watched games instead. |
 | `radar genres [--by genre\|theme\|mode\|perspective\|tag] [--sort global\|local\|steam] [--rising] [--days 7]` | Average audience per genre (or IGDB theme, game mode, player perspective, or Steam tag): Twitch all languages, Twitch + Kick in Turkish, and Steam players, each with its share and its change against the 7 days before. A game counts in each of its genres; `--rising` orders by the largest gain in percent. |
 | `radar complaints [-n 10] [--game NAME]` | What players complain about, from the newest [complaint analysis](#-complaint-analysis): complaint categories across all games, then the top themes of each game with counts, the Turkish share and a quote (no API calls). |
 | `radar complaints run [--dry-run] [--limit N]` | Sends the negative reviews of the last 7 days to the language model API as one batch, then waits up to 15 minutes (`--wait`) for the answers; run it again later to collect them. `--dry-run` shows what would be sent and the estimated cost, and sends nothing. |
-| `radar report [--days 7]` | Writes this week's [report](#-weekly-report) to `reports/YYYY-Www.md` in the home folder (no API calls). |
+| `radar report [--days 7]` | Writes a [report](#-weekly-report) of the last 7 days to `reports/YYYY-Www.md` in the home folder, named after this week (no API calls). The collector writes the whole week's report on its own after Monday 00:00. |
 | `radar schedule on` / `off` | Registers or removes the hourly task (see [Scheduling](#-scheduling)). |
 | `uv run pytest` | Runs the tests, in a clone (no network needed). |
 
@@ -209,6 +214,8 @@ players, 24 hours for reviews, 7 days for SteamSpy), minus `grace_minutes` (30).
 
 - The grace keeps a source from skipping a turn when the scheduler fires a little early, or when
   the source started late in the previous call because the sources before it took long.
+- The weekly report has no interval and no grace: it is due from Monday 00:00 (local time) of
+  the week after its last successful run, and covers the week that ended then.
 - A source that is not due is recorded as `skipped`.
 - A failed run does not count: a source whose scheduled run failed stays due and runs again at
   the next call.
@@ -439,9 +446,13 @@ with their votes (JSON, most votes first). It prints the top 10 games by estimat
 
 ## 📰 Weekly report
 
-`radar report` writes this week's report to `reports/YYYY-Www.md` in the home folder, named
-after the ISO week of today; a second run in the same week replaces it. It reads only the
-database: no API call and no language model, every number and sentence comes from code.
+Once a week the collector writes the report of the week that just ended (Monday 00:00 to
+Monday 00:00, local time) to `reports/YYYY-Www.md` in the home folder, at its first call after
+Monday midnight; if the computer was off, at the first call after it is back on. `radar status`
+shows the newest report. `radar report` writes one by hand: the last 7 days up to now, under
+this week's name, which the Monday run then replaces with the whole week. Either way it reads
+only the database: no API call and no language model, every number and sentence comes from
+code.
 
 1. **Data.** How many snapshots and reviews the numbers stand on.
 2. **Games.** Per source and language, the biggest gains and losses in average audience, as in
@@ -524,7 +535,7 @@ Everything lives in one SQLite file, `data/radar.db` in the home folder.
 - [ ] What players complain about, from reviews
 - [x] Gaps a solo developer could fill, as a hypothesis
 - [x] Weekly report: `radar report`
-- [ ] The report on a schedule, shown in `radar status`
+- [x] The report on a schedule, shown in `radar status`
 
 ## 📄 License
 

@@ -8,12 +8,15 @@ Without options it runs every source that is due, in this order:
   steam     current Steam players                   every live_interval_hours (after igdb)
   reviews   new Steam reviews                       every reviews_interval_hours
   steamspy  owners range, price, tags               every steamspy_interval_days
+  report    the weekly report of the week that ended  first call after Monday 00:00 local time
 
 A source is due when its last successful run started at least its interval ago, minus
 grace_minutes (so it does not skip a turn when the scheduler fires a little early, or when it
-started late in the previous call behind slower sources). A failed run does not count: a source
-whose scheduled run failed stays due, and runs again at the next call. Each source runs on its own: an error is logged and
-recorded, and the next source still runs. Every source, run or skipped, gets a row in `runs`.
+started late in the previous call behind slower sources). The report has no grace: it is due
+from Monday 00:00 (local time) of the week after its last successful run, and covers the week
+that ended then. A failed run does not count: a source whose scheduled run failed stays due,
+and runs again at the next call. Each source runs on its own: an error is logged and recorded,
+and the next source still runs. Every source, run or skipped, gets a row in `runs`.
 
 Options:
   --init-db        create the database and its tables, then stop
@@ -39,7 +42,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from radar import db, show
+from radar import db, report, show
 from radar.config import home_path, load_config
 from radar.sources import igdb, kick, steam, steamspy, twitch
 
@@ -64,6 +67,10 @@ class Source:
     collect: Callable[[sqlite3.Connection, dict[str, Any], Options], Any]
     rows: Callable[[Any], int]  # rows written (or changed), from collect()'s result
     show: Callable[[sqlite3.Connection, dict[str, Any], Any], None]
+    # When the source is due again after a successful run that started at the given time, if
+    # not `interval` later.
+    due_after: Callable[[datetime], datetime] | None = None
+    grace: bool = True  # due grace_minutes early (see the module docstring)
 
 
 def live_interval(config: dict[str, Any]) -> timedelta:
@@ -76,6 +83,23 @@ def reviews_interval(config: dict[str, Any]) -> timedelta:
 
 def steamspy_interval(config: dict[str, Any]) -> timedelta:
     return timedelta(days=config["schedule"]["steamspy_interval_days"])
+
+
+def weekly(config: dict[str, Any]) -> timedelta:
+    return timedelta(days=7)
+
+
+def write_weekly_report(conn: sqlite3.Connection, config: dict[str, Any], options: Options):
+    path = report.write_last_week(conn, config)
+    if path is None:
+        log.info("report: the week that ended has no snapshots, so there is no report")
+    else:
+        log.info("report: wrote %s", path)
+    return path
+
+
+def show_report(conn: sqlite3.Connection, config: dict[str, Any], path: Path | None) -> None:
+    print(f"Wrote {path}" if path else "The week that ended has no snapshots: no report.")
 
 
 def igdb_changes(result: igdb.CollectResult) -> int:
@@ -118,6 +142,10 @@ SOURCES: tuple[Source, ...] = (
         lambda conn, config, o: steamspy.collect(conn, config),
         lambda r: r.rows_written, show.show_steamspy,
     ),
+    Source(
+        "report", weekly, write_weekly_report, lambda path: 1 if path else 0, show_report,
+        due_after=report.next_week_start, grace=False,
+    ),
 )
 SOURCE_BY_NAME = {source.name: source for source in SOURCES}
 
@@ -156,12 +184,20 @@ def describe_error(exc: BaseException) -> str:
 
 
 def next_due_time(conn: sqlite3.Connection, source: Source, config: dict[str, Any]) -> datetime | None:
-    """When the source is due again: its last successful start plus its interval.
-    None if it never succeeded, which means it is due now."""
+    """When the source is due again: its last successful start plus its interval (or what
+    its due_after says). None if it never succeeded, which means it is due now."""
     last = db.last_ok_run_start(conn, source.name)
     if last is None:
         return None
-    return datetime.fromisoformat(last) + source.interval(config)
+    started = datetime.fromisoformat(last)
+    if source.due_after is not None:
+        return source.due_after(started)
+    return started + source.interval(config)
+
+
+def grace_of(source: Source, config: dict[str, Any]) -> timedelta:
+    """How early the source counts as due."""
+    return timedelta(minutes=config["schedule"]["grace_minutes"] if source.grace else 0)
 
 
 def run_one(
@@ -210,10 +246,10 @@ def run_sources(
     timer: Callable[[], float] = time.monotonic,
 ) -> list[Outcome]:
     """Run the sources in order: those that are due, or all of them with `force`."""
-    grace = timedelta(minutes=config["schedule"]["grace_minutes"])
     outcomes: list[Outcome] = []
     for source in sources:
         if not force:
+            grace = grace_of(source, config)
             next_due = next_due_time(conn, source, config)
             now = clock()
             if next_due is not None and now < next_due - grace:

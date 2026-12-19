@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -220,14 +220,51 @@ def test_gap_conditions_and_order():
         "Steady", "Growing"]  # most players in indie games first
 
 
-def test_write_report_names_the_file_after_the_week(conn, config, tmp_path, monkeypatch, capsys):
+def local_midnight(year, month, day):
+    """Midnight of a local calendar day, as UTC (the tests run in any time zone)."""
+    return datetime(year, month, day).astimezone(UTC)
+
+
+def test_weeks_start_on_monday_at_local_midnight():
+    monday = local_midnight(2026, 12, 14)
+    assert report.week_start(NOW) == monday  # Saturday 2026-12-19
+    assert report.week_start(monday) == monday
+    assert report.week_start(monday - timedelta(seconds=1)) == local_midnight(2026, 12, 7)
+    # The scheduled report is due again on the Monday after the week of its last run.
+    assert report.next_week_start(NOW) == local_midnight(2026, 12, 21)
+    assert report.next_week_start(monday) == local_midnight(2026, 12, 21)
+    # A period ending at Monday 00:00 belongs to the week before; one ending later to its own.
+    assert report.report_week(local_midnight(2026, 12, 21)) == "2026-W51"
+    assert report.report_week(NOW) == "2026-W51"
+    assert report.report_week(local_midnight(2027, 1, 4)) == "2026-W53"
+
+
+def test_write_report_names_the_file_after_the_week(conn, config, tmp_path, monkeypatch):
     monkeypatch.setenv("RADAR_HOME", str(tmp_path))
     path = report.write_report(conn, config, now=NOW)
     assert path == tmp_path / "reports" / "2026-W51.md"
     assert path.read_text(encoding="utf-8").startswith("# Oyun Radar: week 2026-W51\n")
-    assert capsys.readouterr().out == f"Wrote {path}\n"
     # The same week again replaces the file.
     assert report.write_report(conn, config, now=NOW) == path
+    assert report.newest_report(tmp_path / "reports") == path
+    assert report.newest_report(tmp_path / "nothing here") is None
+
+
+def test_the_scheduled_report_covers_the_week_that_ended(conn, config, tmp_path, monkeypatch):
+    monkeypatch.setenv("RADAR_HOME", str(tmp_path))
+    # Tuesday of the next week: the report of Monday 14 to Monday 21 December.
+    path = report.write_last_week(conn, config, now=local_midnight(2026, 12, 22))
+    assert path == tmp_path / "reports" / "2026-W51.md"
+    text = path.read_text(encoding="utf-8")
+    monday = local_midnight(2026, 12, 14).astimezone()
+    assert f"Last 7 days: {monday:%Y-%m-%d %H:%M} .. " in text
+    # The week of 7 to 14 December holds only BEFORE (8 December): it has a report too, but
+    # the week before it has no snapshots, so nothing to compare with.
+    earlier = report.write_last_week(conn, config, now=local_midnight(2026, 12, 15))
+    assert earlier.name == "2026-W50.md"
+    assert "Nothing to compare with yet" in earlier.read_text(encoding="utf-8")
+    # A week without snapshots writes nothing.
+    assert report.write_last_week(conn, config, now=local_midnight(2026, 12, 1)) is None
 
 
 def test_nothing_to_report_without_snapshots(tmp_path, config, monkeypatch, capsys):
@@ -237,9 +274,9 @@ def test_nothing_to_report_without_snapshots(tmp_path, config, monkeypatch, caps
     assert report.build_report(conn, config, now=NOW) is None
     assert report.write_report(conn, config, now=NOW) is None
     conn.close()
-    assert capsys.readouterr().out == "No snapshots in the last 7 days: nothing to report yet.\n"
     assert not (tmp_path / "reports").exists()
     assert cli.main(["report"]) == 1
+    assert capsys.readouterr().out == "No snapshots in the last 7 days: nothing to report yet.\n"
 
 
 def test_report_command_needs_a_database(tmp_path, monkeypatch, capsys):

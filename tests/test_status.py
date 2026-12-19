@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 
@@ -70,6 +71,22 @@ def test_status_shows_sources_problems_and_the_task(tmp_path, capsys):
     assert "kick: failed" in out and "HTTP 401" in out
     assert 'Scheduled task "Oyun Radar": Ready' in out
     assert "result 0 (ok); next run 2026-12-19 21:00" in out
+    assert "Last report  none yet" in out
+    assert "never run" in lines["report"]
+
+
+def test_status_shows_the_newest_report(tmp_path, capsys):
+    db_path = tmp_path / "data" / "radar.db"
+    make_database(db_path)
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    (folder / "2026-W50.md").write_text("old", encoding="utf-8")
+    newest = folder / "2026-W51.md"
+    newest.write_text("new", encoding="utf-8")
+    old_time = NOW.timestamp() - 7 * 24 * 3600
+    os.utime(folder / "2026-W50.md", (old_time, old_time))
+    status.show_status(load_config(), (tmp_path, "test"), db_path, REGISTERED, NOW)
+    assert f"Last report  {newest}, written " in capsys.readouterr().out
 
 
 def test_status_without_problems_exits_0(tmp_path, capsys):

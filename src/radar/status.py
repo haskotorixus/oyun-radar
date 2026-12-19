@@ -1,6 +1,7 @@
 """`radar status`: is the collector doing its job?
 
-Reads the runs table, the database file and Task Scheduler. Asks no API and changes nothing.
+Reads the runs table, the database file, the reports folder and Task Scheduler. Asks no API and
+changes nothing.
 """
 
 import sqlite3
@@ -9,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from radar import collect, db, schedule
+from radar import collect, db, report, schedule
 from radar.show import local_time
 
 # Task Scheduler stops a call after this long (README, "Scheduling"). A run row still
@@ -47,9 +48,9 @@ def source_state(last_ok: db.RunRow | None, last_error: db.RunRow | None, now: d
 
 
 def gather(conn: sqlite3.Connection, config: dict[str, Any], now: datetime) -> list[SourceStatus]:
-    grace = timedelta(minutes=config["schedule"]["grace_minutes"])
     statuses = []
     for source in collect.SOURCES:
+        grace = collect.grace_of(source, config)
         last_ok = db.last_run(conn, source.name, "ok")
         last_error = db.last_run(conn, source.name, "error")
         next_due = collect.next_due_time(conn, source, config)
@@ -67,6 +68,11 @@ def database_size(db_path: Path) -> int:
     """Bytes of the database file and its write-ahead log."""
     wal = db_path.with_name(db_path.name + "-wal")
     return sum(p.stat().st_size for p in (db_path, wal) if p.is_file())
+
+
+def reports_folder(config: dict[str, Any], home_dir: Path) -> Path:
+    folder = Path(config["paths"].get("reports", report.DEFAULT_FOLDER))
+    return folder if folder.is_absolute() else home_dir / folder
 
 
 def print_task(task: schedule.TaskInfo | None) -> None:
@@ -130,6 +136,12 @@ def show_status(
     print("Rows         " + ", ".join(
         f"{name.removesuffix('_snapshots')} {count:,}" for name, count in counts.items()))
     print(f"Last call    {local_time(last_call) if last_call else '-'}")
+    newest = report.newest_report(reports_folder(config, home_dir))
+    if newest is None:
+        print("Last report  none yet")
+    else:
+        written = datetime.fromtimestamp(newest.stat().st_mtime, UTC)
+        print(f"Last report  {newest}, written {collect.local(written)}")
     print_sources(statuses, now)
     print_task(task)
     return 1 if any(s.problem for s in statuses) else 0

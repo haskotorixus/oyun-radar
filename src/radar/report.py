@@ -1,8 +1,11 @@
 """`radar report`: the weekly report, one Markdown file per week in the home folder.
 
-The file is reports/YYYY-Www.md, named after the ISO week (local time) the period ends in;
-running the command again in the same week replaces it. Every number and every sentence comes
-from code and the database: no API is asked and no language model writes anything.
+The file is reports/YYYY-Www.md, named after the ISO week (local time) the period ends in. The
+collector writes the report of each week that has ended at its first call after Monday 00:00
+local time (collect.py); `radar report` by hand covers the last 7 days up to now, under this
+week's name, and the Monday run later replaces it with the whole week. Every number and every
+sentence comes from code and the database: no API is asked and no language model writes
+anything.
 
 1. Data: the snapshots and reviews behind the numbers.
 2. Games: biggest gains and losses in average audience per source (trends.py).
@@ -16,7 +19,7 @@ from code and the database: no API is asked and no language model writes anythin
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +47,28 @@ def report_settings(config: dict[str, Any]) -> dict[str, Any]:
     return {**DEFAULT_SETTINGS, **config.get("report", {})}
 
 
+def week_start(moment: datetime) -> datetime:
+    """Monday 00:00, local time, of the ISO week `moment` falls in (as UTC)."""
+    day = moment.astimezone().date()
+    return datetime.combine(day - timedelta(days=day.weekday()), time()).astimezone(UTC)
+
+
+def next_week_start(last_run: datetime) -> datetime:
+    """When the scheduled report is due again: Monday 00:00 (local time) of the week after its
+    last successful run."""
+    return week_start(last_run + timedelta(days=7))
+
+
+def report_week(end: datetime) -> str:
+    """"2026-W51": the ISO week (local time) of the period's last moment. A period ending at
+    Monday 00:00 belongs to the week before."""
+    year, week, _ = (end - timedelta(seconds=1)).astimezone().isocalendar()
+    return f"{year}-W{week:02d}"
+
+
 def report_path(config: dict[str, Any], end: datetime) -> Path:
-    """reports/YYYY-Www.md in the home folder, for the ISO week (local time) of `end`."""
-    year, week, _ = end.astimezone().isocalendar()
-    return home_path(config["paths"].get("reports", DEFAULT_FOLDER)) / f"{year}-W{week:02d}.md"
+    """reports/YYYY-Www.md in the home folder, for the period ending at `end`."""
+    return home_path(config["paths"].get("reports", DEFAULT_FOLDER)) / f"{report_week(end)}.md"
 
 
 # --- Markdown ------------------------------------------------------------------------------
@@ -488,10 +509,9 @@ def build_report(
     gaps = tag_gaps(conn, steam, reviews_now, complaint_reviews(conn, batch, local),
                     since.isoformat())
 
-    year, week, _ = current.end.astimezone().isocalendar()
     span = trends.span(days)
     lines = [
-        f"# Oyun Radar: week {year}-W{week:02d}", "",
+        f"# Oyun Radar: week {report_week(current.end)}", "",
         f"Last {span}: {current.local()} (local time), compared with the {span} before "
         f"({previous.local()}). Written by `radar report`: every number is counted from the "
         "collected data; the gap section is a hypothesis, not a finding.", "",
@@ -513,13 +533,25 @@ def write_report(
     days: int = trends.DEFAULT_DAYS,
     now: datetime | None = None,
 ) -> Path | None:
-    """Write this week's report file and return its path (None: nothing to report yet)."""
+    """Write the report of the `days` days up to `now` and return its path (None: the period
+    has no snapshots, nothing was written)."""
     report = build_report(conn, config, days, now)
     if report is None:
-        print(f"No snapshots in the last {trends.span(days)}: nothing to report yet.")
         return None
     path = report_path(config, report.end)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(report.text, encoding="utf-8")
-    print(f"Wrote {path}")
     return path
+
+
+def write_last_week(
+    conn: sqlite3.Connection, config: dict[str, Any], now: datetime | None = None
+) -> Path | None:
+    """The scheduled report: the last whole week, Monday 00:00 to Monday 00:00 (local time)."""
+    return write_report(conn, config, trends.DEFAULT_DAYS, week_start(now or datetime.now(UTC)))
+
+
+def newest_report(folder: Path) -> Path | None:
+    """The report file written last, or None."""
+    files = [path for path in folder.glob("*.md") if path.is_file()] if folder.is_dir() else []
+    return max(files, key=lambda path: path.stat().st_mtime, default=None)

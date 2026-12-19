@@ -150,11 +150,12 @@ def build_parser() -> argparse.ArgumentParser:
     report_parser = commands.add_parser(
         "report",
         help="write this week's report: games, genres, reviews, gaps (Markdown)",
-        description="Write the weekly report to reports/YYYY-Www.md in the home folder (the "
-        "ISO week of today; running it again the same week replaces the file): biggest "
-        "gains and losses, genres and Steam tags, negative reviews, the newest complaint "
-        "analysis if there is one, and a gap section for a solo developer, marked as a "
-        "hypothesis. Every number is counted from the database; no API is asked.",
+        description="Write a report of the last D days to reports/YYYY-Www.md in the home "
+        "folder, named after this week: biggest gains and losses, genres and Steam tags, "
+        "negative reviews, the newest complaint analysis if there is one, and a gap section "
+        "for a solo developer, marked as a hypothesis. A second run in the same week replaces "
+        "the file, and so does the collector, which writes the report of the whole week after "
+        "Monday 00:00. Every number is counted from the database; no API is asked.",
     )
     report_parser.add_argument("--days", type=collect.positive_int, default=trends.DEFAULT_DAYS,
                                metavar="D",
@@ -268,7 +269,11 @@ def run_report(args: argparse.Namespace) -> int:
         path = report.write_report(conn, config, args.days)
     finally:
         conn.close()
-    return 0 if path else 1
+    if path is None:
+        print(f"No snapshots in the last {trends.span(args.days)}: nothing to report yet.")
+        return 1
+    print(f"Wrote {path}")
+    return 0
 
 
 def run_status() -> int:
