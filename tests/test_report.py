@@ -148,9 +148,11 @@ def test_genres_and_tags(conn, config):
     assert shooter == "| Shooter | 1 | 6,000 | 94% | +20% | 170 | 100% | - | 9,000 | 88% | -10% |"
     cozy = next(line for line in lines if line.startswith("| Cozy | 3 | 400 |"))
     assert cozy.endswith("| 1,200 | 12% | +100% |")
-    # Rising fastest: gains only; FPS, Shooter and Multiplayer lost 10%.
+    # Rising fastest: gains only; FPS and Shooter lost 10%.
     assert ("- Steam players: Relaxing +200%, Cozy +100%, Farming Sim +100%, Indie +100%, "
             "Crafting +50%") in lines
+    # Multiplayer is left out by config.toml [genres].
+    assert not any(line.startswith("| Multiplayer |") for line in lines)
 
 
 def test_reviews_section(conn, config):
@@ -166,7 +168,8 @@ def test_gap_section_lists_spread_out_indie_tags(conn, config):
     text = report.build_report(conn, config, now=NOW).text
     gap = text.split("## Gap for a solo developer (hypothesis)")[1]
     rows = [line for line in lines_of(gap) if line.startswith("| ") and "---" not in line]
-    assert rows[0].startswith("| Tag | Games | Players | Change |")
+    assert rows[0].startswith("| Tag | Games | Players | Change | Global viewers change | "
+                              "TR viewers change |")
     assert "Complaints" not in rows[0]
     # Only Cozy: FPS has one game, and a tag is never "Indie" itself.
     assert rows[1:] == [
@@ -175,6 +178,20 @@ def test_gap_section_lists_spread_out_indie_tags(conn, config):
     assert ("- **Cozy**: 3 games share 1,200 Steam players; the biggest, Cozy Farm, has 50%. "
             "Indie games hold 100%, games first released since 2024-12-19 hold 75%. 50% of its "
             "2 reviews in this period were negative.") in gap
+
+
+def test_reading_notes(conn, config):
+    lines = lines_of(report.build_report(conn, config, now=NOW).text)
+    ignored = ", ".join(config["genres"]["ignore_tags"])
+    assert (f"- Steam tags that say little about the kind of game are left out (config.toml "
+            f"[genres]): {ignored}.") in lines
+    assert any(line.endswith("a period with fewer stored reviews did not necessarily have "
+                             "fewer reviews.") for line in lines)
+    assert any(line.startswith("- Turkish reviews are read in a pass of their own")
+               for line in lines)
+    del config["genres"]
+    lines = lines_of(report.build_report(conn, config, now=NOW).text)
+    assert not any(line.startswith("- Steam tags that say little") for line in lines)
 
 
 def test_the_complaint_analysis_joins_the_report(conn, config):

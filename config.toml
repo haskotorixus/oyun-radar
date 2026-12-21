@@ -70,6 +70,19 @@ request_interval_seconds = 1.0
 # are left out of the gain and loss lists; at that size the ups and downs are mostly noise.
 min_average = 100
 
+[genres]
+# Steam tags that say little about the kind of game. `radar genres --by tag` and the weekly
+# report leave them out and take each game's next most voted tags instead.
+ignore_tags = [
+    "Multiplayer",
+    "Singleplayer",
+    "Free to Play",
+    "Early Access",
+    "Great Soundtrack",
+    "Difficult",
+    "Competitive",
+]
+
 [complaints]
 # `radar complaints run`: what players complain about, read from negative Steam reviews by a
 # language model. Its id and API key go in .env (LLM_MODEL, LLM_API_KEY), nowhere else.

@@ -18,6 +18,7 @@ anything.
 
 import json
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -334,9 +335,10 @@ def tag_gaps(
     reviews: dict[int, db.ReviewCount],
     complained: dict[int, dict[str, int]],
     recent_since: str,
+    ignore: Collection[str] = (),
 ) -> list[TagGap]:
     """Steam players, indie and recent shares, reviews and complaints per Steam tag (the top
-    SteamSpy tags of each game, as in `radar genres --by tag`)."""
+    SteamSpy tags of each game, as in `radar genres --by tag`, without the `ignore`d ones)."""
     tags = db.latest_steam_tags(conn)
     igdb_of: dict[int, int] = {}
     for game in db.all_games(conn):
@@ -352,7 +354,7 @@ def tag_gaps(
         release = released.get(igdb_of.get(appid, 0))
         recent = release is not None and release >= recent_since
         count = reviews.get(appid)
-        for name in genres.top_tags(text):
+        for name in genres.top_tags(text, ignore=ignore):
             if name == INDIE_TAG:
                 continue
             gap = gaps.setdefault(name, TagGap(name))
@@ -439,8 +441,9 @@ def gap_section(
     if not chosen:
         return [*lines, "No Steam tag meets every condition in this period.", ""]
     with_complaints = any(gap.complaints for gap in chosen)
-    head = ["Tag", "Games", "Players", "Change", "Global viewers", f"{local.upper()} viewers",
-            "Biggest game", "Indie", "Recent", "Negative reviews"]
+    head = ["Tag", "Games", "Players", "Change", "Global viewers change",
+            f"{local.upper()} viewers change", "Biggest game", "Indie", "Recent",
+            "Negative reviews"]
     head += ["Complaints"] if with_complaints else []
     rows = []
     for gap in chosen[:ROWS]:
@@ -461,9 +464,12 @@ def gap_section(
 # --- The whole report ----------------------------------------------------------------------
 
 
-def notes_section(days: int, local_language: str) -> list[str]:
+def notes_section(
+    days: int, local_language: str, review_language: str, ignored: Collection[str]
+) -> list[str]:
     span = trends.span(days)
-    return [
+    label = review_language.capitalize()
+    lines = [
         "## How to read this report", "",
         f"- Averages are per snapshot over the last {span}; a snapshot without the game counts "
         "as 0 (on Twitch all languages: it was below the top list). \"+\" after a number: a "
@@ -471,8 +477,19 @@ def notes_section(days: int, local_language: str) -> list[str]:
         f"- Global = Twitch, all languages (games in its top list). {local_language.upper()} = "
         f"Twitch and Kick, every live stream in that language.",
         "- A game counts in each of its genres and tags, so shares add up to more than 100%.",
+    ]
+    if ignored:
+        lines.append(f"- Steam tags that say little about the kind of game are left out "
+                     f"(config.toml [genres]): {', '.join(ignored)}.")
+    return [
+        *lines,
         "- Steam reviews are stored up to a daily limit per game and language (config.toml "
-        "[steam]), newest first: for the busiest games the counts are samples.",
+        "[steam]), newest first: for the busiest games the counts are samples, and a period "
+        "with fewer stored reviews did not necessarily have fewer reviews.",
+        f"- {label} reviews are read in a pass of their own, with a limit of their own, so for "
+        f"the busiest games they make up more of the stored reviews than of all reviews: "
+        f"compare the {label} negative share with the overall one, not the {label} count with "
+        "the total.",
         "",
     ]
 
@@ -507,7 +524,7 @@ def build_report(
     steam = next(table for table in tables if table.source == "steam")
     since = (current.end - timedelta(days=round(365.25 * settings["recent_years"]))).date()
     gaps = tag_gaps(conn, steam, reviews_now, complaint_reviews(conn, batch, local),
-                    since.isoformat())
+                    since.isoformat(), tag_report.ignored)
 
     span = trends.span(days)
     lines = [
@@ -523,7 +540,7 @@ def build_report(
     lines += reviews_section(reviews_now, names, local)
     lines += complaint_section(conn, batch, names, local, current)
     lines += gap_section(gaps, tag_report, settings, floor, steam.comparable, since.isoformat())
-    lines += notes_section(days, config["kick"]["language"])
+    lines += notes_section(days, config["kick"]["language"], local, tag_report.ignored)
     return Report("\n".join(lines).rstrip() + "\n", current.end)
 
 

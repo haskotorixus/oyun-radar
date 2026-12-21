@@ -99,12 +99,36 @@ def test_steam_tags_use_the_most_voted_tags(conn, config):
         "FPS", "Shooter", "Multiplayer", "Competitive", "Action"
     ]
     assert genres.top_tags("[]") == []  # SteamSpy's answer for an app without tags
+    # An ignored tag makes room for the next one.
+    assert genres.top_tags(json.dumps(STEAM_TAGS), limit=3, ignore={"Multiplayer"}) == [
+        "FPS", "Shooter", "Competitive"
+    ]
     report = genres.gather(conn, config, "tag", now=NOW)
     rows = rows_by_name(report)
-    assert "Team-Based" not in rows
+    # config.toml [genres] leaves out Multiplayer and Competitive, so Team-Based counts.
+    assert report.ignored == tuple(config["genres"]["ignore_tags"])
+    assert "Multiplayer" not in rows and "Competitive" not in rows
+    assert "Team-Based" in rows
     assert rows["FPS"].audience["steam"].average == 1_500
     assert report.unknown.name == "(no Steam tags)"
     assert report.unknown.audience["steam"].average == 100  # Questy
+
+
+def test_without_a_genres_section_every_tag_counts(conn, config, capsys):
+    del config["genres"]
+    rows = rows_by_name(genres.gather(conn, config, "tag", now=NOW))
+    assert "Multiplayer" in rows and "Team-Based" not in rows
+    genres.show_genres(conn, config, kind="tag", now=NOW)
+    assert "Tags left out" not in capsys.readouterr().out
+
+
+def test_the_tag_table_names_the_tags_left_out(conn, config, capsys):
+    genres.show_genres(conn, config, kind="tag", now=NOW)
+    ignored = ", ".join(config["genres"]["ignore_tags"])
+    assert f"Tags left out (config.toml [genres]): {ignored}." in capsys.readouterr().out
+    # IGDB genres have nothing left out.
+    genres.show_genres(conn, config, now=NOW)
+    assert "Tags left out" not in capsys.readouterr().out
 
 
 def test_table_shows_shares_and_changes(conn, config, capsys):

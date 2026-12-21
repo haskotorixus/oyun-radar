@@ -11,11 +11,13 @@ Three columns:
 - steam:  Steam current players
 
 Genres, themes, modes and perspectives come from IGDB (igdb_traits, games with an IGDB id);
-tags are each Steam game's most voted SteamSpy tags. Reads only; asks no API.
+tags are each Steam game's most voted SteamSpy tags, leaving out those listed in config.toml
+[genres] ignore_tags. Reads only; asks no API.
 """
 
 import json
 import sqlite3
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -72,6 +74,7 @@ class GenreReport:
     totals: dict[str, Audience]  # every game, for the shares
     snapshots: dict[str, int]  # column -> snapshots in the last D days (summed over its tables)
     comparable: dict[str, bool]  # column -> both periods have snapshots in all its tables
+    ignored: tuple[str, ...] = ()  # Steam tags left out (kind "tag" only)
 
 
 def column_measures(config: dict[str, Any]) -> dict[str, list[tuple[str, str | None]]]:
@@ -87,18 +90,28 @@ def column_measures(config: dict[str, Any]) -> dict[str, list[tuple[str, str | N
     }
 
 
-def top_tags(tags_json: str, limit: int = TAGS_PER_GAME) -> list[str]:
-    """The most voted tags of a SteamSpy tag object, e.g. {"RPG": 900, "Indie": 300}."""
+def ignored_tags(config: dict[str, Any]) -> tuple[str, ...]:
+    """Steam tags that say little about the kind of game ([genres] ignore_tags)."""
+    return tuple(config.get("genres", {}).get("ignore_tags", []))
+
+
+def top_tags(
+    tags_json: str, limit: int = TAGS_PER_GAME, ignore: Collection[str] = ()
+) -> list[str]:
+    """The most voted tags of a SteamSpy tag object, e.g. {"RPG": 900, "Indie": 300}. Tags in
+    `ignore` are skipped, so the next most voted ones take their place."""
     tags = json.loads(tags_json) if tags_json else {}
     if not isinstance(tags, dict):  # SteamSpy sends [] for an app without tags
         return []
-    return [name for name, _ in sorted(tags.items(), key=lambda item: (-item[1], item[0]))][:limit]
+    ranked = sorted(tags.items(), key=lambda item: (-item[1], item[0]))
+    return [name for name, _ in ranked if name not in ignore][:limit]
 
 
-def trait_finder(conn: sqlite3.Connection, kind: str):
+def trait_finder(conn: sqlite3.Connection, kind: str, ignore: Collection[str] = ()):
     """A function: games row -> its genres (or tags ...)."""
     if kind == "tag":
-        tags = {appid: top_tags(text) for appid, text in db.latest_steam_tags(conn).items()}
+        tags = {appid: top_tags(text, ignore=ignore)
+                for appid, text in db.latest_steam_tags(conn).items()}
         return lambda game: tags.get(game.steam_appid, []) if game.steam_appid else []
     traits = db.igdb_traits(conn, kind)
     return lambda game: traits.get(game.igdb_id, []) if game.igdb_id else []
@@ -123,7 +136,8 @@ def gather(
             index["kick"][str(game.kick_category_id)] = game
         if game.steam_appid is not None:
             index["steam"].setdefault(str(game.steam_appid), game)
-    traits_of = trait_finder(conn, kind)
+    ignored = ignored_tags(config) if kind == "tag" else ()
+    traits_of = trait_finder(conn, kind, ignored)
 
     rows: dict[str, TraitRow] = {}
     unknown = TraitRow(f"(no {kind} known)" if kind != "tag" else "(no Steam tags)")
@@ -145,7 +159,7 @@ def gather(
                         row.games.add(game.id)
     return GenreReport(
         kind, days, current, previous, config["kick"]["language"], list(rows.values()),
-        unknown, totals, snapshots, comparable,
+        unknown, totals, snapshots, comparable, ignored,
     )
 
 
@@ -214,6 +228,8 @@ def print_report(report: GenreReport, rows: list[TraitRow], sort: str, rising: b
         "than 100%. Games = games live in the last "
         f"{span}."
     )
+    if report.ignored:
+        print(f"Tags left out (config.toml [genres]): {', '.join(report.ignored)}.")
     missing = [column_title(c, report.local_language) for c in COLUMNS if not report.snapshots[c]]
     if missing:
         print(f"No snapshots in the last {span} for: {', '.join(missing)}.")
