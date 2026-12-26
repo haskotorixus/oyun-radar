@@ -8,7 +8,7 @@ sentence comes from code and the database: no API is asked and no language model
 anything.
 
 1. Data: the snapshots and reviews behind the numbers.
-2. Indie games: gains, new releases and tags of the indie games alone (indie.py).
+2. Indie games: small ones, gains, new releases and tags of the indie games alone (indie.py).
 3. Games: biggest gains and losses in average audience per source (trends.py).
 4. Genres: audience per IGDB genre and per Steam tag (genres.py).
 5. Steam reviews: the games with the most negative reviews, then the newest complaint
@@ -36,6 +36,7 @@ COMPLAINT_GAMES = 5
 GAP_NOTES = 3  # gap candidates described in a sentence
 GAP_COMPLAINTS = 2  # complaint categories named per tag
 INDIE_TAG = indie.INDIE_TAG
+SMALL_INDIE_ROWS = 20
 INDIE_TAGS_SHOWN = 3  # tags named next to an indie game
 INDIE_TAG_GAMES = 3  # indie games a tag needs to be listed
 INDIE_MIN_VIEWERS = 10  # average local viewers a game needs in "gaining viewers"
@@ -45,6 +46,7 @@ DEFAULT_SETTINGS = {
     "gap_max_top_share": 0.5,
     "gap_min_indie_share": 0.2,
     "recent_years": 2,
+    "small_indie_max_owners": 1_000_000,
 }
 
 
@@ -169,7 +171,7 @@ def indie_table(head: list[str], rows: list[list[str]], left: int) -> list[str]:
 
 
 def indie_section(
-    report: indie.IndieReport, days: int, floor: float, local: str, since: str
+    report: indie.IndieReport, days: int, floor: float, local: str, since: str, max_owners: int
 ) -> list[str]:
     span = trends.span(days)
     viewers = f"{local.upper()} viewers"
@@ -186,6 +188,16 @@ def indie_section(
 
     def about(game: indie.IndieGame) -> list[str]:
         return [game.name, ", ".join(game.tags[:INDIE_TAGS_SHOWN]) or "-"]
+
+    lines += ["### Small indie games", "",
+              f"At most {max_owners:,} owners, most Steam players first. The estimate can lag "
+              "behind for a new game, so a sudden hit may still be listed as small.", ""]
+    lines += indie_table(
+        ["Game", "Tags", "Released", "Owners", "Players", "Before", "Change", "%", viewers],
+        [[*about(g), g.released or "-", owners(g.owners), number(g.players),
+          *before_and_change(g.players, g.players_before), number(g.viewers)]
+         for g in indie.small_games(report, max_owners, SMALL_INDIE_ROWS)],
+        left=4)
 
     if report.steam_comparable:
         lines += ["### Indie games gaining Steam players", "",
@@ -658,7 +670,8 @@ def build_report(
     ]
     lines += data_section(tables, reviews_now, reviews_before, local, days)
     lines += indie_section(indie.gather(conn, config, tables), days, floor,
-                           config["kick"]["language"], since.isoformat())
+                           config["kick"]["language"], since.isoformat(),
+                           settings["small_indie_max_owners"])
     lines += games_section(tables, days, floor)
     lines += ["## Genres", ""]
     lines += genre_table(genre_report, "global", floor) + genre_table(tag_report, "steam", floor)

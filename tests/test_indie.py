@@ -83,6 +83,23 @@ def test_viewer_gains_and_new_games(gathered):
     assert [game.name for game in indie.new_games(gathered, SINCE, 10)] == ["Late Find", "Grower"]
 
 
+def test_small_games_go_by_the_upper_end_of_the_estimate():
+    def game(name, players, owners):
+        return indie.IndieGame(1, name, players, owners=owners)
+
+    gathered = indie.IndieReport([
+        game("Hit", 900, "1,000,000 .. 2,000,000"),
+        game("At the limit", 800, "500,000 .. 1,000,000"),
+        game("Unknown", 700, ""),
+        game("Tiny", 600, "0 .. 20,000"),
+        game("Nobody plays", 0, "0 .. 20,000"),
+    ], 5, True, True)
+    names = [g.name for g in indie.small_games(gathered, 1_000_000, 10)]
+    assert names == ["At the limit", "Tiny"]
+    assert [g.name for g in indie.small_games(gathered, 1_000_000, 1)] == ["At the limit"]
+    assert [g.name for g in indie.small_games(gathered, 20_000, 10)] == ["Tiny"]
+
+
 def test_tags_compare_only_games_measured_in_both_periods(gathered):
     [cozy] = indie.by_tag(gathered, 3)
     assert (cozy.players, cozy.viewers, cozy.biggest().name) == (1_500, 80, "Late Find")
@@ -102,6 +119,13 @@ def test_the_section_in_the_report(conn, config):
     assert "| 1 | Late Find | Cozy | 2026-11-01 | 20K-50K | 1,000 | - | 0 |" in section
     assert "| 1 | Cozy | 3 | 1,500 | -17% | 80 | Late Find (67%) |" in section
     assert "Studio Game" not in section
+    small = section.split("### Small indie games")[1].split("\n### ")[0]
+    assert "At most 1,000,000 owners" in small
+    assert ("| 2 | Grower | Cozy | 2025-05-01 | 20K-50K | 300 | 200 | +100 | +50% | 80 |"
+            in small)
+    config["report"]["small_indie_max_owners"] = 20_000
+    text = report.build_report(conn, config, now=NOW).text
+    assert "None." in text.split("### Small indie games")[1].split("\n### ")[0]
 
 
 def test_owners_are_shortened():

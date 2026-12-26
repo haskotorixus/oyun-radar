@@ -1,7 +1,8 @@
 """Indie games for the weekly report: Steam players and local viewers of each indie game.
 
 Indie = the game has the Indie tag on SteamSpy. Players of Steam put that tag on some big
-studios' games too, so the owners estimate is kept next to each game to tell them apart.
+studios' games too, so the owners estimate is kept next to each game to tell them apart, and
+small games (few owners) have a list of their own.
 
 Averages and what can be compared come from trends.py: on Steam a newly found game has no
 "before", so it does not count as a growing one.
@@ -136,6 +137,22 @@ def viewer_gains(report: IndieReport, floor: float, limit: int) -> list[IndieGam
             if game.viewers_before is not None and game.viewers > game.viewers_before
             and game.viewers >= floor]
     return sorted(rows, key=lambda g: (g.viewers_before - g.viewers, g.name))[:limit]
+
+
+def most_owners(text: str) -> int | None:
+    """The upper end of SteamSpy's estimate: 50000 for "20,000 .. 50,000"."""
+    try:
+        return int(text.split(" .. ")[-1].replace(",", ""))
+    except ValueError:  # SteamSpy sent nothing, or another format
+        return None
+
+
+def small_games(report: IndieReport, max_owners: int, limit: int) -> list[IndieGame]:
+    """Games with at most `max_owners` owners, most Steam players first. Games without an
+    estimate are left out."""
+    rows = [game for game in report.games
+            if game.players > 0 and (most_owners(game.owners) or max_owners + 1) <= max_owners]
+    return rows[:limit]
 
 
 def new_games(report: IndieReport, since: str, limit: int) -> list[IndieGame]:

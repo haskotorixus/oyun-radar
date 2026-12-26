@@ -120,6 +120,9 @@ gap_min_games = 3
 gap_max_top_share = 0.5
 gap_min_indie_share = 0.2
 recent_years = 2
+# "Small indie games": indie games with at most this many owners (the upper end of SteamSpy's
+# estimate, e.g. 1,000,000 for "500,000 .. 1,000,000").
+small_indie_max_owners = 1_000_000
 
 [non_game_categories]
 # Categories that are stored in raw data but excluded from game analysis (is_game = 0).

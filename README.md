@@ -455,7 +455,8 @@ only the database: no API call and no language model, every number and sentence 
 code.
 
 1. **Data.** How many snapshots and reviews the numbers stand on.
-2. **Indie games.** Games with SteamSpy's Indie tag on their own: the ones gaining Steam
+2. **Indie games.** Games with SteamSpy's Indie tag on their own: the small ones (at most a
+   million estimated owners; `small_indie_max_owners` in `config.toml`), the ones gaining Steam
    players and Turkish viewers, the new releases, and the Steam tags they share. Estimated
    owners stand next to each game, because some big studios' games carry the tag too.
 3. **Games.** Per source and language, the biggest gains and losses in average audience, as in
