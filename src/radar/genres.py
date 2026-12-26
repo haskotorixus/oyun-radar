@@ -1,8 +1,9 @@
 """`radar genres`: audience by genre, theme, game mode, player perspective or Steam tag.
 
-Each game's averages come from trends.py (last D days and the D days before, one snapshot a
-game is missing from counts as 0). A genre's audience is the sum over its games. A game with
-several genres counts in each of them, so the shares add up to more than 100%.
+Each game's averages come from trends.py (last D days and the D days before). A genre's
+audience is the sum over its games; its change covers only the games that can be compared (on
+Steam a newly found game has no "before"). A game with several genres counts in each of them,
+so the shares add up to more than 100%.
 
 Three columns:
 - global: Twitch, all languages (games in Twitch's top list)
@@ -43,14 +44,21 @@ KIND_TITLES = {
 @dataclass
 class Audience:
     average: float = 0.0  # sum of the games' averages in the last D days
-    previous: float = 0.0  # the same in the D days before
+    compared: float = 0.0  # the part of it from games that have a "before"
+    previous: float = 0.0  # the same games in the D days before
 
     def add(self, game: trends.GameTrend) -> None:
         self.average += game.average
-        self.previous += game.previous or 0.0
+        if game.previous is not None:
+            self.compared += game.average
+            self.previous += game.previous
 
     def change_ratio(self) -> float | None:
-        return self.average / self.previous - 1 if self.previous else None
+        return self.compared / self.previous - 1 if self.previous else None
+
+    def is_new(self) -> bool:
+        """It has an audience now and had none before."""
+        return self.compared > 0 and not self.previous
 
 
 @dataclass
@@ -167,14 +175,15 @@ def ordered(
     report: GenreReport, sort: str, rising: bool, min_average: float, limit: int
 ) -> list[TraitRow]:
     """Rows by `sort` column: highest average first, or (rising) largest gain in percent first
-    among rows averaging at least `min_average` in that column in one of the two periods."""
+    among rows whose compared games average at least `min_average` in that column in one of the
+    two periods."""
     if not rising:
         rows = [row for row in report.rows if any(a.average for a in row.audience.values())]
         rows.sort(key=lambda row: (-row.audience[sort].average, row.name))
         return rows[:limit]
     rows = [
         row for row in report.rows
-        if max(row.audience[sort].average, row.audience[sort].previous) >= min_average
+        if max(row.audience[sort].compared, row.audience[sort].previous) >= min_average
         and row.audience[sort].change_ratio() is not None
     ]
     rows.sort(key=lambda row: (-row.audience[sort].change_ratio(), row.name))
@@ -198,7 +207,7 @@ def cells(report: GenreReport, row: TraitRow, column: str) -> str:
     elif audience.change_ratio() is not None:
         change = f"{audience.change_ratio():+.0%}"
     else:
-        change = "new" if audience.average > 0 else "-"
+        change = "new" if audience.is_new() else "-"
     return f"{round(audience.average):>10,} {share:>5} {change:>6}"
 
 

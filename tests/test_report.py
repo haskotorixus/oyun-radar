@@ -194,6 +194,20 @@ def test_reading_notes(conn, config):
     assert not any(line.startswith("- Steam tags that say little") for line in lines)
 
 
+def test_a_newly_found_steam_game_is_not_compared(conn, config):
+    with conn:
+        conn.execute("DELETE FROM steam_snapshots WHERE steam_appid = 2001 AND collected_at = ?",
+                     (BEFORE,))
+    text = report.build_report(conn, config, now=NOW).text
+    steam = text.split("### Steam, current players")[1].split("\n## ")[0]
+    assert "Cozy Farm" not in steam
+    assert "1 more game was measured too rarely" in steam
+    # Cozy: Tiny Craft and Pixel Garden went from 300 to 600; Cozy Farm's 600 only add players.
+    gap = text.split("## Gap for a solo developer (hypothesis)")[1]
+    assert "| Cozy | 3 | 1,200 | +100% |" in gap
+    assert "- Steam is measured per game, from the day" in text
+
+
 def test_the_complaint_analysis_joins_the_report(conn, config):
     add_complaint_analysis(conn)
     text = report.build_report(conn, config, now=NOW).text
@@ -222,7 +236,7 @@ def test_before_there_is_a_period_to_compare_with(conn, config):
 def test_gap_conditions_and_order():
     def gap(name, players, previous, games, indie):
         return report.TagGap(name, players, previous, [(p, f"{name}{i}") for i, p in
-                                                       enumerate(games)], indie)
+                                                       enumerate(games)], indie, compared=players)
 
     tags_ = [
         gap("Growing", 1_000, 500, [400, 300, 300], 300),

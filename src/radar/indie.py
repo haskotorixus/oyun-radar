@@ -3,11 +3,8 @@
 Indie = the game has the Indie tag on SteamSpy. Players of Steam put that tag on some big
 studios' games too, so the owners estimate is kept next to each game to tell them apart.
 
-A game is measured on Steam only from the day the collector first saw it on a stream. Counting
-the snapshots before that as 0 players would make every newly found game look like it is
-growing, so here a Steam average covers only the snapshots that measured the game, and a
-change needs the game measured in at least half of the snapshots of both periods. Viewers have
-no such gap: a stream list holds every live stream, so a missing game really had 0.
+Averages and what can be compared come from trends.py: on Steam a newly found game has no
+"before", so it does not count as a growing one.
 
 Reads only; asks no API.
 """
@@ -20,15 +17,14 @@ from typing import Any
 from radar import db, genres, trends
 
 INDIE_TAG = "Indie"
-MIN_MEASURED = 0.5  # share of a period's Steam snapshots a game needs to be compared
 
 
 @dataclass
 class IndieGame:
     appid: int
     name: str
-    players: float = 0.0  # average over the snapshots that measured the game
-    players_before: float | None = None  # None: not measured often enough to compare
+    players: float = 0.0  # Steam players, average per snapshot
+    players_before: float | None = None  # None: nothing to compare with
     viewers: float = 0.0  # local language, Twitch and Kick together
     viewers_before: float | None = None  # None: the period before has no snapshots
     owners: str = ""  # SteamSpy's estimate, "20,000 .. 50,000"
@@ -69,19 +65,6 @@ class IndieReport:
     viewers_comparable: bool
 
 
-def measured_average(average: float, snapshots: int, seen: int) -> float:
-    """An average over all snapshots, turned into one over the `seen` ones."""
-    return average * snapshots / seen if seen else 0.0
-
-
-def players_before(game: trends.GameTrend, table: trends.TrendTable) -> float | None:
-    if (not table.comparable or not game.seen or not game.previous_seen
-            or game.seen < MIN_MEASURED * table.snapshots
-            or game.previous_seen < MIN_MEASURED * table.previous_snapshots):
-        return None
-    return measured_average(game.previous or 0.0, table.previous_snapshots, game.previous_seen)
-
-
 def gather(
     conn: sqlite3.Connection, config: dict[str, Any], tables: list[trends.TrendTable]
 ) -> IndieReport:
@@ -115,8 +98,8 @@ def gather(
     for trend in steam.games:
         game = games.get(int(trend.key))
         if game is not None:
-            game.players = measured_average(trend.average, steam.snapshots, trend.seen)
-            game.players_before = players_before(trend, steam)
+            game.players = trend.average
+            game.players_before = trend.previous
 
     local = [table for table in tables
              if (table.source, table.language) in genres.column_measures(config)["local"]]

@@ -179,8 +179,7 @@ def indie_section(
         f"{report.steam_games:,} Steam games of any kind had players. Indie = the game has the "
         "Indie tag on SteamSpy, which some big studios' games have too: the owners (SteamSpy's "
         "estimate) tell them apart. Only games seen on Twitch or Kick are known, so an indie "
-        "game nobody streams is missing. Steam averages here cover only the snapshots that "
-        "measured the game, so they can differ from the other tables.", "",
+        "game nobody streams is missing.", "",
     ]
     if not report.games:
         return lines
@@ -190,8 +189,7 @@ def indie_section(
 
     if report.steam_comparable:
         lines += ["### Indie games gaining Steam players", "",
-                  f"Games with at least {number(floor)} players now, measured in at least half "
-                  "of the snapshots of both periods:", ""]
+                  f"Games with at least {number(floor)} players now:", ""]
         rows = indie.player_gains(report, floor, ROWS)
     else:
         lines += ["### Indie games with the most Steam players", "",
@@ -288,6 +286,8 @@ def games_section(tables: list[trends.TrendTable], days: int, floor: float) -> l
         lines += md_table(head, trend_rows(gains), left=2) if gains else ["None.", ""]
         lines += ["Biggest losses:", ""]
         lines += md_table(head, trend_rows(losses), left=2) if losses else ["None.", ""]
+        if skipped := trends.not_compared(table, floor):
+            lines += [trends.not_compared_note(skipped), ""]
     return lines
 
 
@@ -301,7 +301,7 @@ def audience_cells(report: genres.GenreReport, row: genres.TraitRow, column: str
     elif audience.change_ratio() is not None:
         ratio = change(audience.change_ratio())
     else:
-        ratio = "new" if audience.average > 0 else "-"
+        ratio = "new" if audience.is_new() else "-"
     return [number(audience.average), share(audience.average, report.totals[column].average),
             ratio]
 
@@ -412,13 +412,14 @@ def complaint_section(
 class TagGap:
     name: str
     players: float = 0.0  # sum of its games' average Steam players in the last D days
-    previous: float = 0.0  # the same in the D days before
+    previous: float = 0.0  # its compared games in the D days before
     games: list[tuple[float, str]] = field(default_factory=list)  # (players, name), playing now
     indie: float = 0.0  # players of its games tagged Indie
     recent: float = 0.0  # players of its games first released since the "recent" date
     reviews: int = 0  # reviews of its games written in the last D days
     negative: int = 0
     complaints: dict[str, int] = field(default_factory=dict)  # category -> reviews
+    compared: float = 0.0  # the part of `players` from games that have a "before"
 
     def biggest(self) -> tuple[float, str]:
         return max(self.games) if self.games else (0.0, "")
@@ -430,7 +431,7 @@ class TagGap:
         return self.indie / self.players if self.players else 0.0
 
     def change_ratio(self) -> float | None:
-        return self.players / self.previous - 1 if self.previous else None
+        return self.compared / self.previous - 1 if self.previous else None
 
 
 def complaint_reviews(
@@ -474,7 +475,9 @@ def tag_gaps(
             if name == INDIE_TAG:
                 continue
             gap = gaps.setdefault(name, TagGap(name))
-            gap.previous += game.previous or 0.0
+            if game.previous is not None:
+                gap.compared += game.average
+                gap.previous += game.previous
             if game.average > 0:
                 gap.players += game.average
                 gap.games.append((game.average, game.name))
@@ -588,8 +591,12 @@ def notes_section(
     lines = [
         "## How to read this report", "",
         f"- Averages are per snapshot over the last {span}; a snapshot without the game counts "
-        "as 0 (on Twitch all languages: it was below the top list). \"+\" after a number: a "
+        "as 0 (on Twitch all languages: it was below the top list; Steam: see below). \"+\" after a number: a "
         "page limit was reached, so the real count may be higher.",
+        "- Steam is measured per game, from the day the game was first seen on a stream: its "
+        "averages cover only the snapshots that measured the game. A game measured in less than "
+        "half of the snapshots of either period is not compared, and the changes of genres and "
+        "tags leave it out.",
         f"- Global = Twitch, all languages (games in its top list). {local_language.upper()} = "
         f"Twitch and Kick, every live stream in that language.",
         "- A game counts in each of its genres and tags, so shares add up to more than 100%.",

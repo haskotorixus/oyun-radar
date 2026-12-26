@@ -6,6 +6,11 @@ the game is missing from counts as 0. On Kick and in Twitch's single-language sc
 the truth (nobody streamed it then); on Twitch "all languages" it means "below the top list".
 Both periods follow the same rule, so they stay comparable.
 
+Steam is different: a game is measured only from the day the collector first saw it on a
+stream, so a missing count means "not measured", not 0. A Steam average covers only the
+snapshots that measured the game, and a game measured in less than half of the snapshots of
+either period has no "before": it would look like it is growing only because it was found.
+
 Reads only; asks no API.
 """
 
@@ -23,6 +28,7 @@ DEFAULT_DAYS = 7
 DEFAULT_MIN_AVERAGE = 100
 TOP_N = 10
 SOURCES = ("twitch", "kick", "steam")
+MIN_MEASURED = 0.5  # share of a period's Steam snapshots a game needs to be compared
 
 
 @dataclass(frozen=True)
@@ -51,11 +57,12 @@ class GameTrend:
     key: str  # twitch_game_id, kick_category_id or (Steam) the game's main app id, as text
     name: str
     average: float  # average audience per snapshot in this period
-    previous: float | None  # the same in the previous period; None if it has no snapshots
+    # The same in the previous period. None if there is nothing to compare with: the period has
+    # no snapshots or (Steam) the game was measured too rarely in one of the two periods.
+    previous: float | None
     channels: float  # average live channels per snapshot in this period (0 for Steam)
     seen: int  # snapshots of this period with the game live (Steam: measured)
     capped: bool  # some counts of this period are lower bounds (page limit reached)
-    previous_seen: int = 0  # `seen` of the previous period
 
     @property
     def change(self) -> float | None:
@@ -83,9 +90,22 @@ class TrendTable:
 
 
 def compare(
-    now: list[db.PeriodTotal], snapshots: int, before: list[db.PeriodTotal], previous_snapshots: int
+    now: list[db.PeriodTotal],
+    snapshots: int,
+    before: list[db.PeriodTotal],
+    previous_snapshots: int,
+    missing_is_zero: bool = True,
 ) -> list[GameTrend]:
-    """Turn the sums of two periods into averages, highest average of this period first."""
+    """Turn the sums of two periods into averages, highest average of this period first.
+    `missing_is_zero`: a snapshot without the game counts as 0; if not (Steam), it is skipped."""
+
+    def average(total: db.PeriodTotal | None, count: int) -> float:
+        divisor = count if missing_is_zero else (total.seen if total else 0)
+        return total.audience / divisor if total and divisor else 0.0
+
+    def measured(total: db.PeriodTotal | None, count: int) -> bool:
+        return missing_is_zero or (total is not None and total.seen >= MIN_MEASURED * count)
+
     now_by_key = {total.key: total for total in now}
     before_by_key = {total.key: total for total in before}
     games = []
@@ -93,17 +113,16 @@ def compare(
         this = now_by_key.get(key)
         last = before_by_key.get(key)
         previous = None
-        if previous_snapshots:
-            previous = last.audience / previous_snapshots if last else 0.0
+        if previous_snapshots and measured(this, snapshots) and measured(last, previous_snapshots):
+            previous = average(last, previous_snapshots)
         games.append(GameTrend(
             key=key,
             name=(this or last).name or f"app {key}",
-            average=this.audience / snapshots if this else 0.0,
+            average=average(this, snapshots),
             previous=previous,
             channels=this.channels / snapshots if this else 0.0,
             seen=this.seen if this else 0,
             capped=this.capped if this else False,
-            previous_seen=last.seen if last else 0,
         ))
     return sorted(games, key=lambda game: (-game.average, game.name))
 
@@ -163,7 +182,8 @@ def load_table(
 
     snapshots = db.snapshot_count(conn, table, *current.bounds(), language)
     previous_snapshots = db.snapshot_count(conn, table, *previous.bounds(), language)
-    games = compare(totals(current), snapshots, totals(previous), previous_snapshots)
+    games = compare(totals(current), snapshots, totals(previous), previous_snapshots,
+                    missing_is_zero=source != "steam")
     return TrendTable(source, language, current, previous, snapshots, previous_snapshots, games)
 
 
@@ -183,6 +203,19 @@ def biggest_changes(
         and max(game.average, game.previous or 0.0) >= min_average
     ]
     return sorted(moved, key=lambda game: (-sign * game.change, game.name))[:limit]
+
+
+def not_compared(table: TrendTable, min_average: float) -> int:
+    """How many games of at least `min_average` a comparable table cannot compare."""
+    if not table.comparable:
+        return 0
+    return sum(game.previous is None and game.average >= min_average for game in table.games)
+
+
+def not_compared_note(count: int) -> str:
+    return (f"{count:,} more {'game was' if count == 1 else 'games were'} measured too rarely in "
+            "one of the two periods to be compared (Steam measures a game only once it was seen "
+            "on a stream).")
 
 
 # --- Printing ------------------------------------------------------------------------------
@@ -249,8 +282,10 @@ def print_table(
               f"(games averaging at least {min_average:,} in one of the two periods):")
         if not rows:
             print(f"  No game {'lost' if falling else 'gained'} {unit}.")
-            return rows
-    print_rows(table, rows)
+    if rows:
+        print_rows(table, rows)
+    if skipped := not_compared(table, min_average):
+        print(f"  {not_compared_note(skipped)}")
     return rows
 
 
@@ -297,7 +332,8 @@ def show_trends(
         printed += 1
     if printed:
         print("\nAverages are per snapshot. A snapshot without the game counts as 0 (on Twitch "
-              "all languages: it was below the top list).\nSeen = snapshots of the last "
+              "all languages: it was below the top list); on Steam it is skipped, because the "
+              "game was not measured.\nSeen = snapshots of the last "
               f"{span(days)} with the game live.")
         if capped_shown:
             print("+ = page limit reached in a snapshot: the real counts may be higher.")

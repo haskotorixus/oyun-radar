@@ -77,18 +77,6 @@ def test_a_newly_found_game_is_not_a_growing_one(gathered):
     assert [game.name for game in indie.player_gains(gathered, 100, 10)] == ["Grower"]
 
 
-def test_a_game_measured_too_rarely_is_not_compared():
-    table = trends.TrendTable("steam", None, None, None, 10, 10, [])
-
-    def before(seen, previous_seen):
-        return indie.players_before(
-            trends.GameTrend("1", "Game", 50, 40, 0, seen, False, previous_seen), table)
-
-    assert before(10, 10) == 40
-    assert before(5, 5) == 80  # 40 per snapshot over 10 = 80 over the 5 that measured it
-    assert before(4, 10) is None and before(10, 4) is None and before(10, 0) is None
-
-
 def test_viewer_gains_and_new_games(gathered):
     assert [game.name for game in indie.viewer_gains(gathered, 10, 10)] == ["Grower"]
     assert indie.viewer_gains(gathered, 100, 10) == []

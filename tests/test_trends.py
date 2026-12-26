@@ -140,6 +140,49 @@ def test_steam_extra_apps_are_added_to_their_game(conn, config, capsys):
     assert "extra app" not in out and "3240220" not in out
 
 
+def steam_trend(seen, previous_seen, snapshots=10, previous_snapshots=10):
+    """A game with 60 players in each of the snapshots that measured it, 40 before."""
+    def total(audience, times):
+        return [db.PeriodTotal("1", "Game", audience * times, 0, times, 0, False)] if times else []
+
+    (game,) = trends.compare(total(60, seen), snapshots, total(40, previous_seen),
+                             previous_snapshots, missing_is_zero=False)
+    return game
+
+
+def test_steam_averages_skip_snapshots_that_did_not_measure_the_game():
+    for seen, previous_seen in [(10, 10), (5, 5), (10, 5)]:
+        game = steam_trend(seen, previous_seen)
+        assert (game.average, game.previous) == (60, 40)
+
+
+def test_a_steam_game_measured_too_rarely_is_not_compared():
+    for seen, previous_seen in [(4, 10), (10, 4), (10, 0)]:
+        game = steam_trend(seen, previous_seen)
+        assert (game.average, game.previous, game.change) == (60, None, None)
+    assert steam_trend(10, 0, previous_snapshots=0).previous is None
+    gone = steam_trend(0, 10)  # not measured any more: no players known, not a loss
+    assert (gone.average, gone.previous) == (0, None)
+
+
+def test_a_newly_found_steam_game_is_not_a_gain(conn, config, capsys):
+    with conn:
+        conn.execute("INSERT INTO games (name, steam_appid, is_game, first_seen) "
+                     "VALUES ('Late Find', 999, 1, ?)", (NOW_2,))
+        conn.executemany("INSERT INTO steam_snapshots VALUES (?, ?, ?)", [
+            (BEFORE_1, 271590, 90_000), (BEFORE_1, 3240220, 50_000), (NOW_2, 999, 7_000)])
+    current, previous = trends.last_periods(7, NOW)
+    table = trends.load_table(conn, config, "steam", None, current, previous)
+    assert by_name(table)["Late Find"].average == 7_000  # measured in one of two snapshots
+    assert [g.name for g in trends.biggest_changes(table, 100, 10)] == ["Grand Theft Auto V"]
+    assert trends.not_compared(table, 100) == 1
+    assert trends.not_compared(table, 8_000) == 0
+    trends.show_trends(conn, config, ("steam",), now=NOW)
+    out = capsys.readouterr().out
+    assert "Late Find" not in out
+    assert "1 more game was measured too rarely" in out
+
+
 def test_kick_table_and_page_limit_note(conn, config, capsys):
     printed = trends.show_trends(conn, config, ("kick",), now=NOW)
     out = capsys.readouterr().out

@@ -83,6 +83,21 @@ def test_a_genre_sums_its_games_and_a_game_counts_in_each_genre(conn, config):
     assert report.comparable == {"global": True, "local": False, "steam": True}
 
 
+def test_a_newly_found_steam_game_does_not_change_its_genre(conn, config):
+    with conn:
+        conn.execute("DELETE FROM steam_snapshots WHERE steam_appid = 999 AND collected_at = ?",
+                     (BEFORE,))
+    report = genres.gather(conn, config, "genre", now=NOW)
+    rows = rows_by_name(report)
+    shooter = rows["Shooter"].audience["steam"]
+    assert shooter.average == 1_600  # Questy's players count,
+    assert shooter.change_ratio() == 0.5  # but only Shooty is compared: 1,000 -> 1,500
+    rpg = rows["Role-playing (RPG)"].audience["steam"]
+    assert rpg.change_ratio() is None and not rpg.is_new()
+    rising = genres.ordered(report, "steam", rising=True, min_average=1, limit=10)
+    assert [row.name for row in rising] == ["Shooter"]
+
+
 def test_order_by_average_or_by_gain(conn, config):
     report = genres.gather(conn, config, "genre", now=NOW)
     by_average = genres.ordered(report, "steam", rising=False, min_average=100, limit=10)
