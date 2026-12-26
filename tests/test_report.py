@@ -116,7 +116,7 @@ def test_the_report_has_every_section(conn, config):
     lines = lines_of(built.text)
     assert lines[0] == "# Oyun Radar: week 2026-W51"
     assert [line for line in lines if line.startswith("## ")] == [
-        "## Data", "## Games", "## Genres", "## Steam reviews",
+        "## Data", "## Indie games", "## Games", "## Genres", "## Steam reviews",
         "## Gap for a solo developer (hypothesis)", "## How to read this report",
     ]
     assert "| Steam, current players | 1 | 1 |" in lines
@@ -128,7 +128,7 @@ def test_the_report_has_every_section(conn, config):
 
 def test_games_show_gains_and_losses_or_the_biggest_games(conn, config):
     text = report.build_report(conn, config, now=NOW).text
-    twitch_all, twitch_tr, kick, steam = text.split("\n### ")[1:5]
+    twitch_all, twitch_tr, kick, steam = text.split("## Games")[1].split("\n### ")[1:5]
     assert "| 1 | Big Shooter | 6,000 | 5,000 | +1,000 | +20% |" in twitch_all
     assert "| 2 | Cozy Farm | 400 | 100 | +300 | +300% |" in twitch_all
     assert "Just Chatting" not in twitch_all
@@ -214,6 +214,8 @@ def test_before_there_is_a_period_to_compare_with(conn, config):
             conn.execute(f"DELETE FROM {table} WHERE collected_at = ?", (BEFORE,))
     text = report.build_report(conn, config, now=NOW).text
     assert text.count("Nothing to compare with yet") == 4
+    assert "### Indie games with the most Steam players" in text
+    assert "| 1 | Cozy Farm | Cozy, Farming Sim | - | 600 | - | - | - | 0 |" in text
     assert "| Cozy | 3 | 1,200 | - | - | - |" in text
 
 

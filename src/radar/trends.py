@@ -55,6 +55,7 @@ class GameTrend:
     channels: float  # average live channels per snapshot in this period (0 for Steam)
     seen: int  # snapshots of this period with the game live (Steam: measured)
     capped: bool  # some counts of this period are lower bounds (page limit reached)
+    previous_seen: int = 0  # `seen` of the previous period
 
     @property
     def change(self) -> float | None:
@@ -102,6 +103,7 @@ def compare(
             channels=this.channels / snapshots if this else 0.0,
             seen=this.seen if this else 0,
             capped=this.capped if this else False,
+            previous_seen=last.seen if last else 0,
         ))
     return sorted(games, key=lambda game: (-game.average, game.name))
 

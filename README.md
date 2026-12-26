@@ -455,13 +455,16 @@ only the database: no API call and no language model, every number and sentence 
 code.
 
 1. **Data.** How many snapshots and reviews the numbers stand on.
-2. **Games.** Per source and language, the biggest gains and losses in average audience, as in
+2. **Indie games.** Games with SteamSpy's Indie tag on their own: the ones gaining Steam
+   players and Turkish viewers, the new releases, and the Steam tags they share. Estimated
+   owners stand next to each game, because some big studios' games carry the tag too.
+3. **Games.** Per source and language, the biggest gains and losses in average audience, as in
    `radar trends`. Until the 7 days before have snapshots, the biggest games instead.
-3. **Genres.** IGDB genres by global viewers and Steam tags by Steam players, each with the
+4. **Genres.** IGDB genres by global viewers and Steam tags by Steam players, each with the
    Turkish viewers, shares and changes, and the genres and tags rising fastest.
-4. **Steam reviews.** The games with the most negative reviews this week, in all languages and
+5. **Steam reviews.** The games with the most negative reviews this week, in all languages and
    in Turkish; then the newest [complaint analysis](#-complaint-analysis), if there is one.
-5. **Gap for a solo developer.** A hypothesis to check, not a finding: Steam tags whose players
+6. **Gap for a solo developer.** A hypothesis to check, not a finding: Steam tags whose players
    are spread over several games (the biggest holds at most half), where indie games hold a
    good share. Each comes with its change in players and viewers, its biggest game, the share
    of indie games and of recent releases, its negative reviews and, with a complaint analysis,

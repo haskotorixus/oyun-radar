@@ -968,6 +968,20 @@ def latest_steam_tags(conn: sqlite3.Connection) -> dict[int, str]:
     return dict(rows)
 
 
+def latest_owners(conn: sqlite3.Connection) -> dict[int, str]:
+    """Steam app id -> estimated owners ("20,000 .. 50,000") from its newest SteamSpy row."""
+    rows = conn.execute(
+        """
+        SELECT s.steam_appid, s.owners_range
+        FROM steamspy AS s
+        JOIN (SELECT steam_appid, MAX(collected_on) AS newest FROM steamspy GROUP BY steam_appid)
+             AS n ON n.steam_appid = s.steam_appid AND n.newest = s.collected_on
+        WHERE s.owners_range IS NOT NULL
+        """
+    )
+    return dict(rows)
+
+
 # --- Complaint analysis (`radar complaints`) -----------------------------------------------
 
 
